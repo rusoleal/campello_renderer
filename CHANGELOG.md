@@ -10,6 +10,9 @@
 - **Metal: transparent draws lost the sun's shadow maps when the scene had glass.** The frame bind group rebuilt for the transparent pass (with the opaque scene's copy, for transmission) left out the two shadow maps, so transparent draws read unbound textures: glass, and a shadow catcher, came out shadowed throughout the shadow map's rectangle and lit outside it. Both of its builders (glTF and `RenderScene` frames) bind them now.
 - **Long sun shadows stopped short.** Points farther from the sun than every shadow caster (beyond the shadow map's far plane, as ground beside a building under a low sun) were treated as lit, so a shadow ended where the casters' depth range did. They're now compared at the far plane: the casters still shadow them, empty texels don't. On every backend.
 
+### Known limitations
+- **DirectX: shadow catchers unverified.** Its shaders have them (DXIL rebuilt), but on CI's DirectX device the shadow-catcher tests draw the ground opaque black, and so does a plain BLEND unlit material in the same `RenderScene` frame: blending looks broken there, not the catcher. Not investigated without a Windows machine; the two tests skip on Windows.
+
 ## [0.42.0] - 2026-11-28
 
 ### Fixed
