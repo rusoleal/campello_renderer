@@ -670,9 +670,11 @@ inline float powerHeuristic(float a, float b) {
 // Surfaces this smooth pass the denoiser guides on to what they reflect.
 constant float MIRROR_ROUGHNESS = 0.15;
 
-// Instance masks: opaque geometry casts sun shadows, glass doesn't.
-constant uint MASK_OPAQUE = 1u;
-constant uint MASK_GLASS  = 2u;
+// Instance masks: opaque geometry casts sun shadows, glass doesn't; shadow
+// catchers (Renderer::setMaterialShadowCatcher()) are seen by camera rays only.
+constant uint MASK_OPAQUE  = 1u;
+constant uint MASK_GLASS   = 2u;
+constant uint MASK_CATCHER = 4u;
 
 inline float maxComponent(float3 c) {
     return max(c.r, max(c.g, c.b));
@@ -1086,13 +1088,15 @@ kernel void pathTrace(instance_acceleration_structure scene      [[buffer(0)]],
         float3 misOrigin = float3(0.0);  // that vertex (the sky's light density depends on where from)
         uint pathVertex = 0u;
         // (Reflections and probes: indirect light, as from a bounce.)
+        bool caught = false;  // passed a shadow catcher (seen once)
         for (uint bounce = fromGBuffer || probes ? 1u : 0u; bounce <= maxBounces; ++bounce, ++pathVertex) {
             ray r;
             r.origin = origin;
             r.direction = direction;
             r.min_distance = 1e-4;
             r.max_distance = 1e30;
-            const TraceHit hit = traceRay(r, scene, MASK_OPAQUE | MASK_GLASS, false, alphaScene, textures);
+            const uint mask = MASK_OPAQUE | MASK_GLASS | (bounce == 0u && !caught ? MASK_CATCHER : 0u);
+            const TraceHit hit = traceRay(r, scene, mask, false, alphaScene, textures);
             if (pathVertex == 0u && hit.type != intersection_type::none) firstHitDistance = min(hit.distance, 65000.0);
             if (hit.type == intersection_type::none) {
                 if (bounce == 0 && u.size.z == 0u) {
@@ -1123,6 +1127,36 @@ kernel void pathTrace(instance_acceleration_structure scene      [[buffer(0)]],
             if (pathVertex == 0u) firstHitNormal = ng;
             const float3 p = origin + direction * hit.distance;
             const float3 v = -direction;
+            // A shadow catcher, seen from the camera: what's behind it,
+            // darkened at its alpha where a ray towards the sun is blocked.
+            if (mat.unlit > 1.5) {
+                float shadowed = 0.0;
+                for (uint light = 0; light < 4; ++light) {
+                    if (u.sunRadiance[light].w < 0.5) continue;
+                    float3 st, sb;
+                    basis(u.sunDirection[light].xyz, st, sb);
+                    const float2 ls = sample2D(rs, vertexDim(pathVertex, DIM_LIGHTS + light));
+                    const float cosMax = u.sunDirection[light].w;
+                    const float cosT = 1.0 - ls.x * (1.0 - cosMax);
+                    const float sinT = sqrt(max(0.0, 1.0 - cosT * cosT));
+                    const float phi = 2.0 * PI * ls.y;
+                    const float3 l = normalize(st * (sinT * cos(phi)) + sb * (sinT * sin(phi)) + u.sunDirection[light].xyz * cosT);
+                    if (dot(ng0, l) > 0.0) {
+                        ray s;
+                        s.origin = p + ng0 * 1e-3;
+                        s.direction = l;
+                        s.min_distance = 1e-4;
+                        s.max_distance = 1e30;
+                        if (traceRay(s, scene, MASK_OPAQUE, true, alphaScene, textures).type != intersection_type::none) shadowed = 1.0;
+                    }
+                    break;
+                }
+                throughput *= 1.0 - mat.baseColor.a * shadowed;
+                origin = p + direction * 1e-3;
+                caught = true;
+                --bounce;  // unsigned: wraps and the loop's ++ brings it back to 0
+                continue;
+            }
             const uint tri = inst.normalOffset + hit.primitive_id;
             const float2 bary = hit.triangle_barycentric_coord;
             const float3 corner = float3(1.0 - bary.x - bary.y, bary.x, bary.y);

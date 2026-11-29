@@ -111,6 +111,7 @@ namespace systems::leal::campello_renderer {
         float alphaCutoff = 0.5f;
         float baseColorAlpha = 1.0f;
         bool transmission = false; // true if KHR_materials_transmission is active
+        bool shadowCatcher = false; // Renderer::setMaterialShadowCatcher()
         // The base colour texture's average colour (linear), white without
         // one: the path tracer shades with it (PathTracer).
         std::array<float, 3> baseColorTextureAverage{1.0f, 1.0f, 1.0f};
@@ -349,6 +350,9 @@ namespace systems::leal::campello_renderer {
         // uploadMaterial() of glTFs other than the scene's: by (asset, index).
         // The assets must outlive their materials (as for the scene's).
         std::map<std::pair<const void*, int64_t>, GpuMaterial*> foreignMaterialCache;
+        // setMaterialShadowCatcher(): the uniform slots that catch shadows,
+        // with their own unlit flag (restored when they stop).
+        std::map<uint32_t, float> materialShadowCatchers;
         // setMaterialWorldMapping(): world units per repeat, by uniform slot
         // (applied whenever the slot is written).
         std::map<uint32_t, float> materialWorldMappings;
@@ -1565,6 +1569,20 @@ namespace systems::leal::campello_renderer {
         /// nullptr if the bytes don't decode.
         static std::shared_ptr<EnvironmentFaces> prepareEquirectangularEnvironmentMap(
             const uint8_t *data, size_t size, UpAxis upAxis, uint32_t faceSize = 0, float rotation = 0.0f);
+        /// The sun in an environment, if it has one: the direction towards it
+        /// (world space, as the faces are: prepared with their up axis and
+        /// rotation) from the centre of its brightest spot, weighted by
+        /// brightness. An environment has a sun when its brightest texel is
+        /// at least `minContrast` times its average luminance (over the
+        /// sphere) and the texels within 10% of it lie within about 8 degrees
+        /// of their centre (one disc, not a bright overcast sky or a clipped
+        /// 8-bit image). A sun clipped in the image is found too, by its
+        /// plateau; its intensity isn't known then, only its direction.
+        struct SunEstimate {
+            std::array<float, 3> direction{0.0f, 0.0f, 1.0f};
+            float contrast = 0.0f;  ///< brightest texel / average luminance
+        };
+        static std::optional<SunEstimate> estimateSun(const EnvironmentFaces& faces, float minContrast = 10.0f);
         /// Uploads prepared faces as a cube map (with its mip chain) for
         /// setEnvironmentMap(). nullptr if they're empty.
         std::shared_ptr<systems::leal::campello_gpu::Texture> createEnvironmentMap(const EnvironmentFaces &faces);
@@ -1859,6 +1877,18 @@ namespace systems::leal::campello_renderer {
         /// textures run on across separate meshes. The up axis is the
         /// environment's (setEnvironmentUpAxis()). 0 turns it off.
         void setMaterialWorldMapping(GpuMaterial* material, float repeatSize);
+
+        /// Makes `material` a shadow catcher, as for a ground under a model
+        /// seen against a photographed background: it draws only the sun's
+        /// shadow, as black at its base colour's alpha (0.6: shadows take 60%
+        /// of what's behind them), and nothing where the sun reaches it, so
+        /// the background shows through. Upload it as a BLEND material (its
+        /// draws go in the transparent pass). The path tracer sees it from
+        /// the camera only: its rays darken what they see through it where a
+        /// shadow ray towards the sun is blocked, and nothing else hits it
+        /// (bounces, shadow and sky rays pass). false makes it a plain
+        /// material again.
+        void setMaterialShadowCatcher(GpuMaterial* material, bool shadowCatcher);
 
         /// Exposure in EV: colours are multiplied by 2^ev before tone mapping
         /// (meshes and sky). 0 by default (unchanged).

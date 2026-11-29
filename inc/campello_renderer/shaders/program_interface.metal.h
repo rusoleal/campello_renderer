@@ -150,9 +150,12 @@ inline float shadowLookup(metal::depth2d<float> shadowMap, metal::float4x4 M, fl
     const metal::float4 clip = M * metal::float4(worldPos + N * worldTexel * (1.0 + slope), 1.0);
     metal::float3 ndc = clip.xyz / clip.w;
     ndc.z -= depthPerWorld * worldTexel;
+    // Beyond the far plane (receivers farther from the light than every
+    // caster, as a ground under a long shadow): at it, so the casters
+    // still shade it and empty texels (cleared to 1) don't.
+    ndc.z = metal::min(ndc.z, 1.0);
     const metal::float2 uv = metal::float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
-    inside = metal::all(uv >= metal::float2(2.0 * texel)) && metal::all(uv <= metal::float2(1.0 - 2.0 * texel)) &&
-             ndc.z <= 1.0;
+    inside = metal::all(uv >= metal::float2(2.0 * texel)) && metal::all(uv <= metal::float2(1.0 - 2.0 * texel));
     if (!inside) return 1.0;
     float lit = 0.0;
     for (int y = -1; y <= 1; ++y) {

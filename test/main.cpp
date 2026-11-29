@@ -1798,6 +1798,62 @@ TEST_F(OffscreenRenderTest, EquirectangularMapFromMemoryTurnsAboutTheUpAxis) {
     device->waitForIdle();
 }
 
+// The sun found in a panorama: a bright disc at 30 degrees elevation,
+// halfway between the image's quarter column (+Y with Z up) and its centre
+// (+X), on a sky 30 times dimmer; turned with the map. A sky without such a
+// spot (a smooth gradient) has none.
+TEST(EstimateSun, FindsTheBrightSpotOfAPanoramaAsTheFacesAreTurned) {
+    using Renderer = systems::leal::campello_renderer::Renderer;
+    const uint32_t W = 256, H = 128;
+    const auto rgbe = [](float v, char out[4]) {
+        int e = 0;
+        const float m = std::frexp(v, &e);
+        const int mantissa = v > 0.0f ? int(m * 256.0f) : 0;
+        out[0] = out[1] = out[2] = char(mantissa);
+        out[3] = char(v > 0.0f ? e + 128 : 0);
+    };
+    const auto panorama = [&](bool sun) {
+        std::string hdr = "#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y " + std::to_string(H) + " +X " + std::to_string(W) + "\n";
+        const double pi = 3.14159265358979323846;
+        for (uint32_t y = 0; y < H; ++y) {
+            for (uint32_t x = 0; x < W; ++x) {
+                const double u = (x + 0.5) / W, v = (y + 0.5) / H;
+                const double elevation = (0.5 - v) * pi;
+                float value = float(0.6 + 0.4 * std::sin(elevation));  // a gradient sky
+                if (sun) {
+                    const double du = (u - 0.375) * 2.0 * pi * std::cos(elevation), dv = elevation - pi / 6.0;
+                    if (du * du + dv * dv < 0.05 * 0.05) value = 40.0f;
+                }
+                char pixel[4];
+                rgbe(value, pixel);
+                hdr.append(pixel, 4);
+            }
+        }
+        return hdr;
+    };
+    const auto found = [](const std::string& hdr, float rotation) {
+        const auto faces = Renderer::prepareEquirectangularEnvironmentMap(reinterpret_cast<const uint8_t*>(hdr.data()), hdr.size(),
+                                                                         Renderer::UpAxis::z, 64, rotation);
+        EXPECT_NE(faces, nullptr);
+        return faces ? Renderer::estimateSun(*faces) : std::nullopt;
+    };
+    const std::string withSun = panorama(true);
+    const float c30 = std::cos(3.14159265f / 6.0f), s30 = 0.5f;
+    for (const float rotation : {0.0f, 0.5f}) {
+        const auto sun = found(withSun, rotation);
+        ASSERT_TRUE(sun.has_value()) << "rotation " << rotation;
+        // North-east (between +Y and +X), turned counter-clockwise from above.
+        const float azimuth = 0.25f * 3.14159265f + rotation;
+        const float expected[3] = {c30 * std::cos(azimuth), c30 * std::sin(azimuth), s30};
+        const float dot = sun->direction[0] * expected[0] + sun->direction[1] * expected[1] + sun->direction[2] * expected[2];
+        EXPECT_GT(dot, std::cos(2.0f * 3.14159265f / 180.0f))
+            << "rotation " << rotation << ": " << sun->direction[0] << ", " << sun->direction[1] << ", " << sun->direction[2];
+        EXPECT_GT(sun->contrast, 30.0f);
+    }
+    EXPECT_FALSE(found(panorama(false), 0.0f).has_value()) << "a gradient sky has no sun";
+    EXPECT_FALSE(Renderer::estimateSun(Renderer::EnvironmentFaces{}).has_value());
+}
+
 // A background: a panorama drawn behind the scene instead of the environment,
 // an 8-bit image decoded from sRGB; and the environment drawn blurred.
 TEST_F(OffscreenRenderTest, BackgroundMapAndSkyboxBlur) {
@@ -6310,6 +6366,269 @@ TEST_F(OffscreenRenderTest, PathTracerShadowsTheGroundUnderAPlate) {
     EXPECT_GT(double(deep[(size_t(24) * 64 + 32) * 4]), 60.0) << "the plate, with a deep projection";
     EXPECT_GT(double(deep[(size_t(40) * 64 + 10) * 4]), 60.0) << "open ground, with a deep projection";
     renderer->setEnvironmentIntensity(1.0f);
+}
+
+// A shadow catcher (Renderer::setMaterialShadowCatcher()): a ground that
+// shows only the sun's shadow of a plate over it, black at its alpha (0.6)
+// over the clear colour, which shows through everywhere else. Under a sun
+// at 45 degrees the shadow lands beside the plate, on ground farther from
+// the light than any caster (beyond the shadow map's far plane). The path
+// tracer sees it the same way.
+TEST_F(OffscreenRenderTest, ShadowCatcherShowsOnlyTheSunsShadow) {
+    if (!device) GTEST_SKIP() << "No GPU device available";
+    namespace GPU = systems::leal::campello_gpu;
+    namespace VM = systems::leal::vector_math;
+    auto sceneAsset = GLTF::loadGLTF(kGltfTriangleWithData, kNoOpLoader);
+    auto asset = GLTF::loadGLTF(kGltfLineMaterials, kNoOpLoader);
+    auto catcherAsset = GLTF::loadGLTF(R"({"asset": {"version": "2.0"}, "extensionsUsed": ["KHR_materials_unlit"],
+        "materials": [{"alphaMode": "BLEND", "pbrMetallicRoughness": {"baseColorFactor": [0, 0, 0, 0.6]},
+                       "extensions": {"KHR_materials_unlit": {}}}]})", kNoOpLoader);
+    ASSERT_NE(sceneAsset, nullptr);
+    ASSERT_NE(asset, nullptr);
+    ASSERT_NE(catcherAsset, nullptr);
+    renderer->setAsset(sceneAsset);
+    renderer->resize(64, 64);
+    renderer->createDefaultPipelines(GPU::PixelFormat::rgba8unorm);
+    renderer->setClearColor(0.8f, 0.8f, 0.8f, 1.0f);
+    renderer->setSkyboxEnabled(false);
+    if (!renderer->supportsShadows()) GTEST_SKIP() << "No shadow maps on this backend";
+    GpuMaterial* red = renderer->uploadMaterial((*asset->materials)[1], *asset);
+    GpuMaterial* catcher = renderer->uploadMaterial((*catcherAsset->materials)[0], *catcherAsset);
+    ASSERT_NE(red, nullptr);
+    ASSERT_NE(catcher, nullptr);
+    renderer->setMaterialShadowCatcher(catcher, true);
+    EXPECT_TRUE(catcher->shadowCatcher);
+
+    const auto quad = [&](float y, float half) {
+        std::vector<float> positions = {-half, y, -half, half, y, -half, half, y, half, -half, y, half};
+        std::vector<uint32_t> indices = {0, 2, 1, 0, 3, 2};
+        auto mesh = std::make_unique<GpuMesh>();
+        mesh->vertexBuffers[Renderer::VERTEX_SLOT_POSITION] =
+            device->createBuffer(positions.size() * 4, GPU::BufferUsage::vertex, positions.data());
+        mesh->indexBuffer = device->createBuffer(indices.size() * 4, GPU::BufferUsage::index, indices.data());
+        mesh->indexCount = 6;
+        mesh->indexFormat = GPU::IndexFormat::uint32;
+        mesh->vertexCount = 4;
+        mesh->layout = &VertexLayout::positionOnly();
+        mesh->setBoundsFromPositions(positions.data(), 4);
+        return mesh;
+    };
+    auto ground = quad(0.0f, 1.5f);
+    auto plate = quad(0.6f, 0.3f);
+    RenderScene scene;
+    scene.camera.view = VM::Matrix4<double>::lookAt(VM::Vector3<double>(0.0, 2.5, 2.5), VM::Vector3<double>(0.0, 0.0, 0.0),
+                                                    VM::Vector3<double>(0.0, 1.0, 0.0));
+    scene.camera.projection = VM::Matrix4<double>::perspective(60.0 * 3.14159265358979323846 / 180.0, 1.0, 0.1, 100.0);
+    scene.camera.position = VM::Vector3<double>(0.0, 2.5, 2.5);
+    LightData sun;
+    sun.type = 0;
+    sun.direction = VM::Vector3<double>(0.0, -1.0, 0.0);  // straight down
+    sun.color = VM::Vector3<double>(1.0, 1.0, 1.0);
+    sun.intensity = 3.0f;
+    sun.castShadows = true;
+    scene.lights.push_back(sun);
+    {
+        DrawCall draw;
+        draw.mesh = plate.get();
+        draw.material = red;
+        draw.worldTransform = VM::Matrix4<double>::identity();
+        scene.opaque.push_back(draw);
+        draw.mesh = ground.get();
+        draw.material = catcher;
+        scene.transparent.push_back(draw);
+    }
+    const auto render = [&]() {
+        auto tex = makeOffscreenTexture(64, 64);
+        auto view = tex->createView(GPU::PixelFormat::rgba8unorm, 1);
+        renderer->render(scene, view);
+        renderer->render(scene, view);  // the first frame may bind the placeholder map
+        const auto pixels = readBackPixels(tex);
+        return [pixels](int x, int y) { return double(pixels[(size_t(y) * 64 + size_t(x)) * 4 + 1]); };  // green
+    };
+    const double clear = 0.8 * 255.0;
+    renderer->setShadowsEnabled(true);
+    {
+        const auto green = render();
+        EXPECT_NEAR(green(10, 40), clear, 3.0) << "open ground isn't the clear colour";
+        EXPECT_NEAR(green(32, 32), clear * 0.4, 8.0) << "the shadow under the plate isn't 60% dark";
+    }
+    renderer->setShadowsEnabled(false);
+    EXPECT_NEAR(render()(32, 32), clear, 3.0) << "no shadows, yet the catcher draws";
+    renderer->setShadowsEnabled(true);
+
+    // A sun at 45 degrees travelling towards +x: the shadow on the ground
+    // runs from x = 0.3 to 0.9, the ground under the plate (x = 0) is lit.
+    scene.lights[0].direction = VM::Vector3<double>(1.0, -1.0, 0.0);
+    {
+        const auto green = render();
+        EXPECT_NEAR(green(32, 32), clear, 3.0) << "the ground under the plate is still shadowed";
+        double darkest = 255.0;
+        for (int x = 36; x < 48; ++x) darkest = std::min(darkest, green(x, 32));
+        EXPECT_NEAR(darkest, clear * 0.4, 8.0) << "the long shadow beside the plate is missing";
+    }
+
+    // Casters below the ground too (footings), far from the plate: the
+    // shadow map covers them both, deeper than the ground. Open ground in
+    // that map stays clear; the plate's shadow is still there.
+    auto footing = quad(-1.0f, 0.2f);
+    {
+        DrawCall draw;
+        draw.mesh = footing.get();
+        draw.material = red;
+        draw.worldTransform = VM::Matrix4<double>::identity();
+        draw.worldTransform.data[3] = -1.2;  // row-major translation x
+        scene.opaque.push_back(draw);
+    }
+    scene.lights[0].direction = VM::Vector3<double>(0.5, -1.0, 0.3);
+    {
+        const auto green = render();
+        int dark = 0;
+        for (int y = 0; y < 64; ++y) {
+            for (int x = 0; x < 64; ++x) dark += green(x, y) < clear - 10.0 ? 1 : 0;
+        }
+        EXPECT_GT(dark, 10) << "the plate's shadow is gone";
+        EXPECT_LT(dark, 200) << "open ground within the shadow map is shadowed (" << dark << " dark pixels)";
+    }
+    scene.opaque.pop_back();
+
+    // Plain again: it draws as the unlit black material it is.
+    renderer->setMaterialShadowCatcher(catcher, false);
+    EXPECT_FALSE(catcher->shadowCatcher);
+    EXPECT_NEAR(render()(10, 40), clear * 0.4, 8.0) << "not plain after setMaterialShadowCatcher(false)";
+    renderer->setMaterialShadowCatcher(catcher, true);
+
+    // The path tracer: the clear colour through the ground, darkened where
+    // the plate blocks the sun.
+    PathTracer tracer(device);
+    if (!tracer.supported()) return;
+    scene.lights[0].direction = VM::Vector3<double>(0.0, -1.0, 0.0);
+    for (int i = 0; i < 16; ++i) {
+        ASSERT_TRUE(tracer.render(scene, *renderer, 64, 64));
+    }
+    const auto pixels = readBackPixels(tracer.output());
+    const auto traced = [&](int x, int y) { return double(pixels[(size_t(y) * 64 + size_t(x)) * 4 + 1]); };
+    EXPECT_GT(traced(10, 40), 100.0) << "the traced ground isn't the clear colour";
+    EXPECT_LT(traced(32, 32), traced(10, 40) * 0.75) << "no traced shadow under the plate";
+    EXPECT_GT(traced(32, 32), traced(10, 40) * 0.2) << "the traced shadow is black, not 60%";
+}
+
+// At an architectural scale, Z up: a 20 m x 20 m x 6 m block on a platform
+// whose underside is 2 m down, the ground just under it, seen from 80 m
+// with a 5 cm near plane, the sun at 30 degrees. Ground away from the
+// block's shadow stays clear (with the near shadow cascade in use).
+TEST_F(OffscreenRenderTest, ShadowCatcherAtBuildingScale) {
+    if (!device) GTEST_SKIP() << "No GPU device available";
+    namespace GPU = systems::leal::campello_gpu;
+    namespace VM = systems::leal::vector_math;
+    auto sceneAsset = GLTF::loadGLTF(kGltfTriangleWithData, kNoOpLoader);
+    auto asset = GLTF::loadGLTF(kGltfLineMaterials, kNoOpLoader);
+    auto catcherAsset = GLTF::loadGLTF(R"({"asset": {"version": "2.0"}, "extensionsUsed": ["KHR_materials_unlit"],
+        "materials": [{"alphaMode": "BLEND", "pbrMetallicRoughness": {"baseColorFactor": [0, 0, 0, 0.6]},
+                       "extensions": {"KHR_materials_unlit": {}}}]})", kNoOpLoader);
+    auto glassAsset = GLTF::loadGLTF(R"({"asset": {"version": "2.0"}, "extensionsUsed": ["KHR_materials_transmission"],
+        "materials": [{"alphaMode": "BLEND", "pbrMetallicRoughness": {"baseColorFactor": [0.9, 0.95, 0.94, 1], "roughnessFactor": 0.02},
+                       "extensions": {"KHR_materials_transmission": {"transmissionFactor": 0.9}}}]})", kNoOpLoader);
+    ASSERT_NE(catcherAsset, nullptr);
+    ASSERT_NE(glassAsset, nullptr);
+    renderer->setAsset(sceneAsset);
+    renderer->resize(128, 128);
+    renderer->createDefaultPipelines(GPU::PixelFormat::rgba8unorm);
+    renderer->setClearColor(0.8f, 0.8f, 0.8f, 1.0f);
+    renderer->setSkyboxEnabled(false);
+    renderer->setEnvironmentUpAxis(Renderer::UpAxis::z);
+    if (!renderer->supportsShadows()) GTEST_SKIP() << "No shadow maps on this backend";
+    GpuMaterial* red = renderer->uploadMaterial((*asset->materials)[1], *asset);
+    GpuMaterial* catcher = renderer->uploadMaterial((*catcherAsset->materials)[0], *catcherAsset);
+    renderer->setMaterialShadowCatcher(catcher, true);
+    GpuMaterial* glass = renderer->uploadMaterial((*glassAsset->materials)[0], *glassAsset);
+    ASSERT_NE(glass, nullptr);
+    std::vector<std::unique_ptr<GpuMesh>> meshes;
+    // An axis-aligned box (Z up), outward triangles.
+    const auto box = [&](float x0, float y0, float z0, float x1, float y1, float z1) {
+        std::vector<float> p = {x0, y0, z0, x1, y0, z0, x1, y1, z0, x0, y1, z0, x0, y0, z1, x1, y0, z1, x1, y1, z1, x0, y1, z1};
+        std::vector<uint32_t> i = {0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7, 0, 1, 5, 0, 5, 4, 1, 2, 6, 1, 6, 5, 2, 3, 7, 2, 7, 6, 3, 0, 4, 3, 4, 7};
+        auto mesh = std::make_unique<GpuMesh>();
+        mesh->vertexBuffers[Renderer::VERTEX_SLOT_POSITION] = device->createBuffer(p.size() * 4, GPU::BufferUsage::vertex, p.data());
+        mesh->indexBuffer = device->createBuffer(i.size() * 4, GPU::BufferUsage::index, i.data());
+        mesh->indexCount = (uint32_t)i.size();
+        mesh->indexFormat = GPU::IndexFormat::uint32;
+        mesh->vertexCount = 8;
+        mesh->layout = &VertexLayout::positionOnly();
+        mesh->setBoundsFromPositions(p.data(), 8);
+        meshes.push_back(std::move(mesh));
+        return meshes.back().get();
+    };
+    RenderScene scene;
+    const VM::Vector3<double> eye(60.0, -50.0, 40.0);
+    scene.camera.view = VM::Matrix4<double>::lookAt(eye, VM::Vector3<double>(0.0, 0.0, 0.0), VM::Vector3<double>(0.0, 0.0, 1.0));
+    scene.camera.projection = VM::Matrix4<double>::perspective(50.0 * 3.14159265358979323846 / 180.0, 1.0, 0.05, 5000.0);
+    scene.camera.position = eye;
+    LightData sun;
+    sun.type = 0;
+    const double elevation = 30.0 * 3.14159265358979323846 / 180.0;
+    sun.direction = VM::Vector3<double>(std::cos(elevation), 0.0, -std::sin(elevation));  // from -x, travelling to +x
+    sun.color = VM::Vector3<double>(1.0, 1.0, 1.0);
+    sun.intensity = 3.0f;
+    sun.castShadows = true;
+    scene.lights.push_back(sun);
+    for (GpuMesh* mesh : {box(-10, -10, 0, 10, 10, 6), box(-12, -12, -2, 12, 12, 0)}) {
+        DrawCall draw;
+        draw.mesh = mesh;
+        draw.material = red;
+        draw.worldTransform = VM::Matrix4<double>::identity();
+        scene.opaque.push_back(draw);
+    }
+    {
+        const float r = 120.0f, z = -2.02f;
+        GpuMesh* ground = nullptr;
+        std::vector<float> p = {-r, -r, z, r, -r, z, r, r, z, -r, r, z};
+        std::vector<uint32_t> i = {0, 1, 2, 0, 2, 3};
+        auto mesh = std::make_unique<GpuMesh>();
+        mesh->vertexBuffers[Renderer::VERTEX_SLOT_POSITION] = device->createBuffer(p.size() * 4, GPU::BufferUsage::vertex, p.data());
+        mesh->indexBuffer = device->createBuffer(i.size() * 4, GPU::BufferUsage::index, i.data());
+        mesh->indexCount = 6;
+        mesh->indexFormat = GPU::IndexFormat::uint32;
+        mesh->vertexCount = 4;
+        mesh->layout = &VertexLayout::positionOnly();
+        mesh->setBoundsFromPositions(p.data(), 4);
+        meshes.push_back(std::move(mesh));
+        ground = meshes.back().get();
+        DrawCall draw;
+        draw.mesh = ground;
+        draw.material = catcher;
+        draw.worldTransform = VM::Matrix4<double>::identity();
+        scene.transparent.push_back(draw);
+    }
+    {
+        // A glass pane on the block (transmissive: the transparent pass
+        // gets the opaque scene's copy), which mustn't cost the ground its
+        // shadow maps.
+        DrawCall draw;
+        draw.mesh = box(-4, -10.2f, 1, 4, -10.1f, 4);
+        draw.material = glass;
+        draw.worldTransform = VM::Matrix4<double>::identity();
+        scene.transparent.push_back(draw);
+    }
+    renderer->setShadowsEnabled(true);
+    auto tex = makeOffscreenTexture(128, 128);
+    auto view = tex->createView(GPU::PixelFormat::rgba8unorm, 1);
+    renderer->render(scene, view);
+    renderer->render(scene, view);
+    const auto pixels = readBackPixels(tex);
+    const double clear = 0.8 * 255.0;
+    int dark = 0, ground = 0;
+    for (int y = 0; y < 128; ++y) {
+        for (int x = 0; x < 128; ++x) {
+            const uint8_t* px = &pixels[(size_t(y) * 128 + size_t(x)) * 4];
+            if (px[0] > px[1] + 40) continue;  // the block (red)
+            ++ground;
+            dark += px[1] < clear - 10.0 ? 1 : 0;
+        }
+    }
+    renderer->setEnvironmentUpAxis(Renderer::UpAxis::y);
+    // The block's shadow covers a small part of the view; the rest stays clear.
+    EXPECT_GT(dark, 20) << "no shadow";
+    EXPECT_LT(dark, ground / 4) << dark << " of " << ground << " ground pixels are dark";
 }
 
 // Panorama: from a camera above a lit ground plane looking along -z, the
