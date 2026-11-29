@@ -62,7 +62,8 @@ std::vector<DrawCall> casters(const RenderScene& scene) {
     std::vector<DrawCall> out;
     for (const auto& draw : scene.shadowCasters.empty() ? scene.opaque : scene.shadowCasters) {
         if (!draw.mesh || draw.mesh->topology != GPU::PrimitiveTopology::triangleList ||
-            !draw.mesh->vertexBuffers[Renderer::VERTEX_SLOT_POSITION] || !floatPositions(*draw.mesh) || draw.mesh->vertexCount == 0) {
+            !draw.mesh->vertexBuffers[Renderer::VERTEX_SLOT_POSITION] || !floatPositions(*draw.mesh) || draw.mesh->vertexCount == 0 ||
+            (draw.material && draw.material->shadowCatcher)) {
             continue;
         }
         out.push_back(draw);

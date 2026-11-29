@@ -688,6 +688,9 @@ fragment float4 fragmentMain_flat(
         return float4(0.0, 0.0, 0.0, 1.0);
     }
 
+    if (mat.unlit > 1.5) {
+        return float4(0.0);  // a shadow catcher: no shadow map here
+    }
     if (mat.unlit > 0.5) {
         return baseColor;
     }
@@ -1121,6 +1124,24 @@ fragment float4 fragmentMain_textured(
     // Alpha mask.
     if (mat.alphaMode > 0.5 && mat.alphaMode < 1.5 && baseColor.a < mat.alphaCutoff) {
         discard_fragment();
+    }
+
+    // A shadow catcher (Renderer::setMaterialShadowCatcher()): black at the
+    // base colour's alpha where the sun is blocked, clear where it reaches,
+    // so what's behind (the background) shows through.
+    if (mat.unlit > 1.5) {
+        float shadowed = 0.0;
+        const float3 Ng = normalize(in.worldNormal);
+        for (uint32_t i = 0; i < lights.count && i < 4; i++) {
+            const Light light = lights.lights[i];
+            if (light.spotAngles.z < 0.5 || light.position.w > 0.5) continue;
+            const float3 L = normalize(light.position.xyz);
+            if (dot(Ng, L) > 0.0 && light.color.w > 0.0) {
+                shadowed = 1.0 - sunShadow(camera, shadowMap, shadowMapNear, inRaw.worldPos, Ng, L, inRaw.clipPosition);
+            }
+            break;
+        }
+        return float4(0.0, 0.0, 0.0, baseColor.a * shadowed);
     }
 
     // Unlit: return base color without lighting.

@@ -530,7 +530,9 @@ bool PathTracer::rebuild(const RenderScene& scene, const Renderer& renderer, boo
         }
         instance.instanceId = static_cast<uint32_t>(instanceInfo.size());
         const bool glass = materials[matIt->second].transmission > 0.0f;
-        instance.mask = glass ? 2 : 1;
+        // Shadow catchers (unlit mode 2): camera rays only (path_tracer.metal's MASK_CATCHER).
+        const bool catcher = materials[matIt->second].unlit > 1.5f;
+        instance.mask = catcher ? 4 : glass ? 2 : 1;
         // Alpha-masked: candidate hits are alpha tested in the kernel.
         instance.opaque = materials[matIt->second].alphaCutoff <= 0.0f;
         instance.blas = meshIt->second.blas;

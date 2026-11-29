@@ -8137,6 +8137,10 @@ void Renderer::renderToTarget(
                 {10, GPU::BufferBinding{lightsUniformBuffer, 0, kLightsUniformSize}},
                 {18, GPU::BufferBinding{cameraPositionBuffer, 0, kCameraUniformSize}},
                 {22, opaqueSceneTexture[currentFrameIndex]},
+                // The sun's shadow maps, as in the opaque pass's group (the
+                // transparent draws receive shadows too).
+                {29, shadowMapBinding()},
+                {30, shadowMapNearBinding()},
                 // See the other frame-bind-group construction site's comment
                 // on why environment bindings live here, not per-material.
                 {21, prefilteredEnvironmentMap ? prefilteredEnvironmentMap : environmentMap},
@@ -9493,6 +9497,92 @@ Renderer::prepareEquirectangularBackground(const uint8_t *data, size_t size, UpA
     return bakeEquirectangularFaces(img, faceSize, upAxis, 1.0f, rotation, /*decodeSrgb=*/true);
 }
 
+std::optional<Renderer::SunEstimate> Renderer::estimateSun(const EnvironmentFaces &faces, float minContrast)
+{
+    const uint32_t n = faces.size;
+    const size_t bytesPerPixel = faces.halfFloat ? 8 : 4;
+    if (n == 0 || faces.pixels.size() < size_t(n) * n * bytesPerPixel * 6) return std::nullopt;
+    // Every texel of faces up to 1024 wide, every other one of larger ones
+    // (a sun a few texels wide at that size is still seen).
+    const uint32_t step = std::max(1u, n / 1024u);
+    const auto luminance = [&](int face, uint32_t x, uint32_t y) {
+        const size_t i = (size_t(face) * n * n + size_t(y) * n + x) * bytesPerPixel;
+        float r, g, b;
+        if (faces.halfFloat) {
+            uint16_t h[3];
+            std::memcpy(h, faces.pixels.data() + i, sizeof(h));
+            r = halfToFloat(h[0]);
+            g = halfToFloat(h[1]);
+            b = halfToFloat(h[2]);
+        } else {
+            r = faces.pixels[i] / 255.0f;
+            g = faces.pixels[i + 1] / 255.0f;
+            b = faces.pixels[i + 2] / 255.0f;
+        }
+        const float l = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+        return std::isfinite(l) && l > 0.0f ? l : 0.0f;
+    };
+    // A texel's direction (as bakeEquirectangularFaces() lays the faces
+    // out) and solid angle, up to a constant.
+    const auto direction = [&](int face, uint32_t x, uint32_t y, float &solidAngle) {
+        const float u = 2.0f * (float(x) + 0.5f) / float(n) - 1.0f;
+        const float v = 2.0f * (float(y) + 0.5f) / float(n) - 1.0f;
+        float d[3] = {0.0f, 0.0f, 0.0f};
+        switch (face) {
+            case 0: d[0] =  1.0f; d[1] = -v;    d[2] = -u;    break;
+            case 1: d[0] = -1.0f; d[1] = -v;    d[2] =  u;    break;
+            case 2: d[0] =  u;    d[1] =  1.0f; d[2] =  v;    break;
+            case 3: d[0] =  u;    d[1] = -1.0f; d[2] = -v;    break;
+            case 4: d[0] =  u;    d[1] = -v;    d[2] =  1.0f; break;
+            default: d[0] = -u;   d[1] = -v;    d[2] = -1.0f; break;
+        }
+        const float lengthSq = 1.0f + u * u + v * v;
+        solidAngle = 1.0f / (lengthSq * std::sqrt(lengthSq));
+        const float inv = 1.0f / std::sqrt(lengthSq);
+        return std::array<float, 3>{d[0] * inv, d[1] * inv, d[2] * inv};
+    };
+    double weighted = 0.0, area = 0.0;
+    float peak = 0.0f;
+    for (int face = 0; face < 6; ++face) {
+        for (uint32_t y = 0; y < n; y += step) {
+            for (uint32_t x = 0; x < n; x += step) {
+                float solidAngle;
+                direction(face, x, y, solidAngle);
+                const float l = luminance(face, x, y);
+                weighted += double(l) * solidAngle;
+                area += solidAngle;
+                peak = std::max(peak, l);
+            }
+        }
+    }
+    const double average = area > 0.0 ? weighted / area : 0.0;
+    if (average <= 0.0) return std::nullopt;
+    const float contrast = float(peak / average);
+    if (!(contrast >= minContrast)) return std::nullopt;
+    // The spot: texels within 10% of the brightest, weighted by brightness.
+    double sum[3] = {0.0, 0.0, 0.0}, weight = 0.0;
+    for (int face = 0; face < 6; ++face) {
+        for (uint32_t y = 0; y < n; y += step) {
+            for (uint32_t x = 0; x < n; x += step) {
+                const float l = luminance(face, x, y);
+                if (l < 0.9f * peak) continue;
+                float solidAngle;
+                const auto d = direction(face, x, y, solidAngle);
+                const double w = double(l) * solidAngle;
+                for (int k = 0; k < 3; ++k) sum[k] += d[k] * w;
+                weight += w;
+            }
+        }
+    }
+    const double length = std::sqrt(sum[0] * sum[0] + sum[1] * sum[1] + sum[2] * sum[2]);
+    // One disc: the mean direction's length is cos(spread) or more (8°).
+    if (weight <= 0.0 || length / weight < 0.99) return std::nullopt;
+    SunEstimate sun;
+    sun.direction = {float(sum[0] / length), float(sum[1] / length), float(sum[2] / length)};
+    sun.contrast = contrast;
+    return sun;
+}
+
 std::shared_ptr<systems::leal::campello_gpu::Texture>
 Renderer::createEnvironmentMap(const EnvironmentFaces &faces)
 {
@@ -10204,6 +10294,13 @@ void Renderer::writeMaterialUniform(uint64_t offset, const float* slotIn) {
         slot[81] = it->second;
         slot[82] = environmentUpAxis == UpAxis::z ? 1.0f : 0.0f;
     }
+    // A shadow catcher (setMaterialShadowCatcher()): unlit mode 2, also
+    // re-applied whenever the slot is (re)written.
+    if (const auto it = materialShadowCatchers.find((uint32_t)(offset / kMaterialUniformStride));
+        it != materialShadowCatchers.end()) {
+        if (slot[17] < 1.5f) it->second = slot[17];  // a fresh slot: its own flag
+        slot[17] = 2.0f;
+    }
     const size_t slotIndex = (size_t)(offset / kMaterialUniformStride);
     if (materialSlotFeatures.size() <= slotIndex) materialSlotFeatures.resize(slotIndex + 1, kAllMaterialFeatures);
     materialSlotFeatures[slotIndex] = materialFeaturesOf(slot);
@@ -10437,6 +10534,27 @@ void Renderer::setMaterialWorldMapping(GpuMaterial* material, float repeatSize) 
     slot[81] = 0.0f;  // set again by writeMaterialUniform() when on
     slot[82] = 0.0f;
     writeMaterialUniform(offset, slot);
+}
+
+void Renderer::setMaterialShadowCatcher(GpuMaterial* material, bool shadowCatcher) {
+    if (!material) return;
+    material->shadowCatcher = shadowCatcher;
+    const uint64_t offset = (uint64_t)material->uniformSlot * kMaterialUniformStride;
+    constexpr uint64_t size = kMaterialSlotFloats * sizeof(float);
+    float slot[kMaterialSlotFloats];
+    const bool written = materialUniformShadow.size() >= offset + size;
+    if (written) std::memcpy(slot, materialUniformShadow.data() + offset, size);
+    const auto it = materialShadowCatchers.find(material->uniformSlot);
+    if (shadowCatcher) {
+        // Its own unlit flag (KHR_materials_unlit), kept for later.
+        if (it == materialShadowCatchers.end()) {
+            materialShadowCatchers[material->uniformSlot] = written && slot[17] < 1.5f ? slot[17] : 0.0f;
+        }
+    } else if (it != materialShadowCatchers.end()) {
+        if (written) slot[17] = it->second;
+        materialShadowCatchers.erase(it);
+    }
+    if (written) writeMaterialUniform(offset, slot);
 }
 
 GpuMaterial* Renderer::uploadMaterial(const systems::leal::gltf::Material& material,
@@ -12043,6 +12161,10 @@ void Renderer::render(const RenderScene& scene,
                 {10, GPU::BufferBinding{lightsUniformBuffer, 0, kLightsUniformSize}},
                 {18, GPU::BufferBinding{cameraPositionBuffer, 0, kCameraUniformSize}},
                 {22, opaqueSceneTexture[currentFrameIndex]},
+                // The sun's shadow maps, as in the opaque pass's group (the
+                // transparent draws receive shadows too).
+                {29, shadowMapBinding()},
+                {30, shadowMapNearBinding()},
                 // See the other frame-bind-group construction site's comment
                 // on why environment bindings live here, not per-material.
                 {21, prefilteredEnvironmentMap ? prefilteredEnvironmentMap : environmentMap},

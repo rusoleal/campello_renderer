@@ -411,11 +411,14 @@ fn shadowLookup(map: texture_depth_2d, M: mat4x4f, texel: f32, worldPos: vec3f, 
     let clip = M * vec4f(worldPos + N * worldTexel * (1.0 + slope), 1.0);
     let ndc = clip.xyz / clip.w;
     let uv = vec2f(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
-    let inside = all(uv >= vec2f(2.0 * texel)) && all(uv <= vec2f(1.0 - 2.0 * texel)) && ndc.z <= 1.0;
+    let inside = all(uv >= vec2f(2.0 * texel)) && all(uv <= vec2f(1.0 - 2.0 * texel));
     if (!inside) {
         return vec2f(1.0, 0.0);
     }
-    let depth = ndc.z - depthPerWorld * worldTexel;
+    // Beyond the far plane (receivers farther from the light than every
+    // caster, as a ground under a long shadow): at it, so the casters
+    // still shade it and empty texels (cleared to 1) don't.
+    let depth = min(ndc.z - depthPerWorld * worldTexel, 1.0);
     var lit = 0.0;
     for (var y = -1; y <= 1; y++) {
         for (var x = -1; x <= 1; x++) {
@@ -667,6 +670,26 @@ fn fs_main(vIn: VertexOut, @builtin(front_facing) frontFacing: bool) -> @locatio
     // Alpha mask.
     if (mat.alphaMode > 0.5 && mat.alphaMode < 1.5 && baseColor.a < mat.alphaCutoff) {
         discard;
+    }
+
+    // A shadow catcher (Renderer::setMaterialShadowCatcher()): black at the
+    // base colour's alpha where the sun is blocked, clear where it reaches,
+    // so what's behind (the background) shows through.
+    if (mat.unlit > 1.5) {
+        var shadowed = 0.0;
+        let Ng = normalize(worldNormal);
+        for (var i = 0u; i < min(lights.count, 8u); i++) {
+            let light = lights.lights[i];
+            if (light.spotAngles.z < 0.5 || light.position.w > 0.5) {
+                continue;
+            }
+            let L = normalize(light.position.xyz);
+            if (dot(Ng, L) > 0.0 && light.color.w > 0.0) {
+                shadowed = 1.0 - sunShadow(v.worldPos, Ng, L);
+            }
+            break;
+        }
+        return vec4f(0.0, 0.0, 0.0, baseColor.a * shadowed);
     }
 
     // Unlit (KHR_materials_unlit; also line meshes).

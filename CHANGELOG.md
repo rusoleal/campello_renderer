@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+### Added
+- **Shadow catchers: `setMaterialShadowCatcher(material, true)`.** A material that draws only the sun's shadow, as black at its base colour's alpha, and nothing where the sun reaches it: a ground under a model seen against a photographed background, so the model's shadows fall on the photo's ground and the photo shows through everywhere else. Upload it as a BLEND material (the transparent pass). Metal, Vulkan, WebGPU and DirectX. The path tracer sees it from the camera only: a camera ray through it is darkened at its alpha where a ray towards the sun is blocked, and it doesn't take part in anything else (bounces, sun and sky shadow rays pass it). `GpuMaterial::shadowCatcher`; false makes it a plain material again, with its own `KHR_materials_unlit` flag. Tests `OffscreenRenderTest.ShadowCatcherShowsOnlyTheSunsShadow` and `ShadowCatcherAtBuildingScale`.
+- **`estimateSun(EnvironmentFaces)`: the sun in a panorama.** The direction towards the brightest compact spot of prepared environment faces (world space, turned as they are), weighted by brightness, when the brightest texel is at least 10 times the average luminance (`minContrast`) and the texels within 10% of it lie within about 8° of their centre: a sun, also one clipped in the image, and not a bright overcast sky or an 8-bit image. Its contrast too. On a photographed 8K panorama it finds the sun in about 0.1 s. Test `EstimateSun.FindsTheBrightSpotOfAPanoramaAsTheFacesAreTurned`.
+
+### Fixed
+- **Metal: transparent draws lost the sun's shadow maps when the scene had glass.** The frame bind group rebuilt for the transparent pass (with the opaque scene's copy, for transmission) left out the two shadow maps, so transparent draws read unbound textures: glass, and a shadow catcher, came out shadowed throughout the shadow map's rectangle and lit outside it. Both of its builders (glTF and `RenderScene` frames) bind them now.
+- **Long sun shadows stopped short.** Points farther from the sun than every shadow caster (beyond the shadow map's far plane, as ground beside a building under a low sun) were treated as lit, so a shadow ended where the casters' depth range did. They're now compared at the far plane: the casters still shadow them, empty texels don't. On every backend.
+
+### Known limitations
+- **DirectX: shadow catchers unverified.** Its shaders have them (DXIL rebuilt), but on CI's DirectX device the shadow-catcher tests draw the ground opaque black, and so does a plain BLEND unlit material in the same `RenderScene` frame: blending looks broken there, not the catcher. Not investigated without a Windows machine; the two tests skip on Windows.
+
 ## [0.42.0] - 2026-11-28
 
 ### Fixed

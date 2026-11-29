@@ -459,11 +459,14 @@ float shadowLookup(texture2D map, mat4 M, float texel, vec3 P, vec3 N, vec3 L, o
     vec4 clip = M * vec4(P + N * worldTexel * (1.0 + slope), 1.0);
     vec3 ndc = clip.xyz / clip.w;
     vec2 uv = vec2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
-    inside = all(greaterThanEqual(uv, vec2(2.0 * texel))) && all(lessThanEqual(uv, vec2(1.0 - 2.0 * texel))) && ndc.z <= 1.0;
+    inside = all(greaterThanEqual(uv, vec2(2.0 * texel))) && all(lessThanEqual(uv, vec2(1.0 - 2.0 * texel)));
     if (!inside) {
         return 1.0;
     }
-    float depth = ndc.z - depthPerWorld * worldTexel;
+    // Beyond the far plane (receivers farther from the light than every
+    // caster, as a ground under a long shadow): at it, so the casters
+    // still shade it and empty texels (cleared to 1) don't.
+    float depth = min(ndc.z - depthPerWorld * worldTexel, 1.0);
     float lit = 0.0;
     for (int y = -1; y <= 1; ++y) {
         for (int x = -1; x <= 1; ++x) {
@@ -565,6 +568,25 @@ void main() {
     // Alpha mask.
     if (mat.alphaMode > 0.5 && mat.alphaMode < 1.5 && baseColor.a < mat.alphaCutoff) {
         discard;
+    }
+
+    // A shadow catcher (Renderer::setMaterialShadowCatcher()): black at the
+    // base colour's alpha where the sun is blocked, clear where it reaches,
+    // so what's behind (the background) shows through.
+    if (MAT_unlit > 1.5) {
+        float shadowed = 0.0;
+        vec3 Ng = normalize(worldNormalIn);
+        for (uint i = 0u; i < lightsBlock.lightCount && i < 4u; i++) {
+            Light light = lightsBlock.lights[i];
+            if (light.spotAngles.z < 0.5 || light.position.w > 0.5) continue;
+            vec3 L = normalize(light.position.xyz);
+            if (dot(Ng, L) > 0.0 && light.color.w > 0.0) {
+                shadowed = 1.0 - sunShadow(worldPos, Ng, L);
+            }
+            break;
+        }
+        outColor = vec4(0.0, 0.0, 0.0, baseColor.a * shadowed);
+        return;
     }
 
     // Unlit: return base color without lighting.
