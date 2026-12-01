@@ -1180,6 +1180,150 @@ fn pathTrace(@builtin(global_invocation_id) gridPosition: vec3u) {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// Denoising (PathTracer::denoise() / denoiseAsync() on WebGPU, where there's
+// no Open Image Denoise): an edge-avoiding a-trous wavelet filter (Dammertz
+// et al. 2010, with SVGF's variance-guided luminance weights, Schied et al.
+// 2017) over the accumulated image, guided by the tracer's first-hit albedo
+// and normal. It filters the light that reached each surface (the colour
+// divided by its albedo), so textures stay sharp, then multiplies the
+// albedo back; each pixel's noise (its samples' variance) sets how far
+// light may blend. Bindings of its own (40..45):
+//
+//   denoisePrepare  accum, aux -> dst: irradiance (rgb), its variance (a)
+//   denoiseAtrous   src -> dst, one level (taps dp.step pixels apart)
+//   denoiseFinish   src x albedo -> outWords, tone mapped (as pathTrace)
+// ---------------------------------------------------------------------------
+struct DenoiseParams {
+    size: vec2u,      // the traced image's
+    step: u32,        // denoiseAtrous: the taps' spacing
+    toneMapping: u32,
+    exposure: f32,
+    scale: u32,       // output pixels per traced pixel (a preview)
+    outSize: vec2u,
+}
+
+@group(0) @binding(40) var<storage, read> dAccum: array<vec4f>;
+@group(0) @binding(41) var<storage, read> dAux: array<vec4f>;
+@group(0) @binding(42) var<uniform> dp: DenoiseParams;
+@group(0) @binding(43) var<storage, read> dSrc: array<vec4f>;
+@group(0) @binding(44) var<storage, read_write> dDst: array<vec4f>;
+@group(0) @binding(45) var<storage, read_write> dOut: array<u32>;
+
+const DENOISE_ALBEDO_FLOOR: f32 = 0.002;  // (dark surfaces: their colour isn't divided by ~0)
+
+fn denoiseAlbedo(i: u32) -> vec3f {
+    let a = dAux[i];
+    return a.rgb / max(a.w, 1.0);
+}
+
+fn denoiseNormal(i: u32) -> vec3f {
+    let pixels = dp.size.x * dp.size.y;
+    let n = dAux[pixels + i];
+    let v = n.xyz / max(n.w, 1.0);
+    let l = length(v);
+    return select(vec3f(0.0), v / l, l > 1e-4);
+}
+
+fn luminanceOf(c: vec3f) -> f32 {
+    return dot(c, vec3f(0.2126, 0.7152, 0.0722));
+}
+
+@compute @workgroup_size(8, 8)
+fn denoisePrepare(@builtin(global_invocation_id) gid: vec3u) {
+    if (gid.x >= dp.size.x || gid.y >= dp.size.y) { return; }
+    let i = gid.y * dp.size.x + gid.x;
+    let pixels = dp.size.x * dp.size.y;
+    let s = dAccum[i];
+    let n = max(s.w, 1.0);
+    let color = s.rgb / n;
+    let albedo = denoiseAlbedo(i) + vec3f(DENOISE_ALBEDO_FLOOR);
+    // The variance of the average's luminance (its samples' over their count),
+    // divided like the colour.
+    let mean = luminanceOf(color);
+    let moment = dAux[2u * pixels + i].x / n;
+    let variance = max(moment - mean * mean, 0.0) / n;
+    let a = max(luminanceOf(albedo), DENOISE_ALBEDO_FLOOR);
+    dDst[i] = vec4f(color / albedo, variance / (a * a));
+}
+
+@compute @workgroup_size(8, 8)
+fn denoiseAtrous(@builtin(global_invocation_id) gid: vec3u) {
+    if (gid.x >= dp.size.x || gid.y >= dp.size.y) { return; }
+    let p = vec2i(gid.xy);
+    let i = gid.y * dp.size.x + gid.x;
+    let centre = dSrc[i];
+    let np = denoiseNormal(i);
+    let ap = denoiseAlbedo(i);
+    let lp = luminanceOf(centre.rgb);
+    // The luminance weights' scale: the pixel's noise, a 3 x 3 blur of the
+    // variance (SVGF), so a lucky sample doesn't stop the filter.
+    var blurred = 0.0;
+    var weights = 0.0;
+    for (var dy = -1; dy <= 1; dy++) {
+        for (var dx = -1; dx <= 1; dx++) {
+            let q = clamp(p + vec2i(dx, dy), vec2i(0), vec2i(dp.size) - 1);
+            let k = select(0.5, 1.0, dx == 0 && dy == 0) * select(0.5, 1.0, dx == 0 || dy == 0);
+            blurred += dSrc[u32(q.y) * dp.size.x + u32(q.x)].a * k;
+            weights += k;
+        }
+    }
+    let sigmaL = 4.0 * sqrt(max(blurred / weights, 0.0)) + 1e-4;
+    var kernel = array<f32, 3>(0.375, 0.25, 0.0625);  // B3 spline, 5 taps (a var: indexed at run time)
+    var sum = vec4f(0.0);
+    var total = 0.0;
+    let stepSize = i32(dp.step);
+    for (var ky = -2; ky <= 2; ky++) {
+        for (var kx = -2; kx <= 2; kx++) {
+            let q = p + vec2i(kx, ky) * stepSize;
+            if (q.x < 0 || q.y < 0 || q.x >= i32(dp.size.x) || q.y >= i32(dp.size.y)) { continue; }
+            let j = u32(q.y) * dp.size.x + u32(q.x);
+            let tap = dSrc[j];
+            let nq = denoiseNormal(j);
+            // Normals: alike, or both the sky's (none).
+            var wn = 1.0;
+            if (any(np != vec3f(0.0)) || any(nq != vec3f(0.0))) {
+                wn = pow(max(dot(np, nq), 0.0), 64.0);
+            }
+            let da = ap - denoiseAlbedo(j);
+            let wa = exp(-dot(da, da) * 50.0);
+            let wl = exp(-abs(lp - luminanceOf(tap.rgb)) / sigmaL);
+            let h = kernel[abs(kx)] * kernel[abs(ky)];
+            let w = h * wn * wa * wl;
+            sum += vec4f(tap.rgb * w, tap.a * w * w);
+            total += w;
+        }
+    }
+    if (total <= 0.0) {
+        dDst[i] = centre;
+        return;
+    }
+    dDst[i] = vec4f(sum.rgb / total, sum.a / (total * total));
+}
+
+@compute @workgroup_size(8, 8)
+fn denoiseFinish(@builtin(global_invocation_id) gid: vec3u) {
+    if (gid.x >= dp.size.x || gid.y >= dp.size.y) { return; }
+    let i = gid.y * dp.size.x + gid.x;
+    var color = dSrc[i].rgb * (denoiseAlbedo(i) + vec3f(DENOISE_ALBEDO_FLOOR)) * exp2(dp.exposure);
+    if (dp.toneMapping == 1u) {
+        color = toneMapAces(color);
+    } else if (dp.toneMapping == 2u) {
+        color = toneMapAgx(color);
+    } else {
+        color = toneMapKhronosPbrNeutral(color);
+    }
+    color = pow(max(color, vec3f(0.0)), vec3f(1.0 / 2.2));
+    let packed = pack4x8unorm(vec4f(color, 1.0));
+    let rowWords = (dp.outSize.x + 63u) / 64u * 64u;
+    for (var dy = 0u; dy < dp.scale; dy++) {
+        for (var dx = 0u; dx < dp.scale; dx++) {
+            let at = gid.xy * dp.scale + vec2u(dx, dy);
+            if (at.x < dp.outSize.x && at.y < dp.outSize.y) { dOut[OUT_FIRST_WORD + at.y * rowWords + at.x] = packed; }
+        }
+    }
+}
 )WGSL";
 
 // Its setup kernels (WGSL): faceNormals, emissiveTriangles, environmentLuminance.

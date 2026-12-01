@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Added
+- **Path tracing on WebGPU** (`PathTracer`, campello_gpu's software ray tracing, campello_gpu v0.39.0). `shaders/webgpu/path_tracer.wgsl` ports `path_tracer.metal` to inline ray queries in compute shaders: the same lighting, materials, textures, glass, sky and portal sampling, emissive lights, shadow catchers, depth of field, panoramas, tone mapping and random numbers, so images agree with Metal's. WebGPU's limits shape it: each triangle's data share one buffer, and the instances, materials and light tables another (gathered by copies); the image is written to a buffer and copied into `output()` (campello_gpu has no WebGPU storage textures); up to 15 material textures per scene (the rest show their average colour); alpha-masked hits are tested on the closest hit and retraced past. Images only: `traceReflections()`, `traceGlobalIllumination()` and `traceProbeRays()` return false there. The path tracer's 17 image tests now run in the web suite.
+- **A denoiser on WebGPU** (`denoise()`, `denoiseAsync()`, `denoiserAvailable()`), where there's no Open Image Denoise: an edge-avoiding a-trous filter (five levels) guided by the tracer's albedo and normals and by each pixel's own variance (SVGF's luminance weights), over the light reaching each surface, so textures stay sharp. On the GPU: about 5 ms at 64 x 64, a few ms more at HD. `denoiserDeviceType()` is `"webgpu"`; Open Image Denoise's device and quality settings don't apply.
+
+### Fixed
+- **WebGPU: cube maps from memory under 64 texels a side failed to upload** (`createEnvironmentMap()`, environments from equirectangular images): their rows weren't padded to WebGPU's 256-byte copy alignment.
+- **The web test suite runs without threads**: the tests that start one skip, or prepare inline.
+
 ## [0.43.0] - 2026-11-29
 
 ### Added

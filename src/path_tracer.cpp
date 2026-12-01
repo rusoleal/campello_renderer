@@ -500,6 +500,19 @@ PathTracer::PathTracer(std::shared_ptr<GPU::Device> device)
     emissivePipeline_ = compute(setup, "emissiveTriangles", emissiveLayout_);  // optional, as on Metal
     webEnvPipeline_ = compute(setup, "environmentLuminance", envLayout_);       // optional
     if (normalsPipeline_) webPipeline_ = compute(trace, "pathTrace", traceLayout_);
+    {
+        // The denoiser (optional: without it, denoise() fails as without
+        // Open Image Denoise).
+        GPU::BindGroupLayoutDescriptor desc{};
+        desc.entries = {buffer(40, BufferType::readOnlyStorage), buffer(41, BufferType::readOnlyStorage),
+                        buffer(42, BufferType::uniform),         buffer(43, BufferType::readOnlyStorage),
+                        buffer(44, BufferType::storage),         buffer(45, BufferType::storage)};
+        webDenoiseLayout_ = device_->createBindGroupLayout(desc);
+        webDenoisePrepare_ = compute(trace, "denoisePrepare", webDenoiseLayout_);
+        webDenoiseAtrous_ = compute(trace, "denoiseAtrous", webDenoiseLayout_);
+        webDenoiseFinish_ = compute(trace, "denoiseFinish", webDenoiseLayout_);
+        if (!webDenoisePrepare_ || !webDenoiseAtrous_ || !webDenoiseFinish_) webDenoisePrepare_.reset();
+    }
 #endif
 }
 
@@ -1871,12 +1884,13 @@ std::string PathTracer::denoiserDeviceType() const {
 #if defined(CAMPELLO_RENDERER_DENOISER)
     if (const auto* state = static_cast<const DenoiserState*>(denoiser_.get())) return state->type;
 #endif
+    if (webDenoiseA_) return "webgpu";  // (its own filter, after a first denoise)
     return {};
 }
 
 bool PathTracer::denoiserAvailable() noexcept {
-#if defined(CAMPELLO_RENDERER_DENOISER)
-    return true;
+#if defined(CAMPELLO_RENDERER_DENOISER) || defined(__EMSCRIPTEN__)
+    return true;  // (WebGPU: its own filter, path_tracer.wgsl)
 #else
     return false;
 #endif
@@ -2001,8 +2015,94 @@ bool PathTracer::denoise() {
     if (firstDenoisedMs_ == 0.0) firstDenoisedMs_ = static_cast<double>(nowNs() - imageStartNs_) * 1e-6;
     return true;
 #else
-    return false;
+    // WebGPU: its own filter, into the output (a denoiseAsync() not
+    // collected yet is dropped, as a running one is above).
+    webDenoised_.reset();
+    if (!webDenoisePrepare_ || !output_ || samples_ == 0) return false;
+    const auto start = std::chrono::steady_clock::now();
+    waitForSample();
+    if (!webDenoise(output_)) return false;
+    device_->waitForIdle();
+    denoised_ = true;
+    denoiseMs_ = millisecondsSince(start);
+    if (firstDenoisedMs_ == 0.0) firstDenoisedMs_ = static_cast<double>(nowNs() - imageStartNs_) * 1e-6;
+    return true;
 #endif
+}
+
+bool PathTracer::webDenoise(const std::shared_ptr<GPU::Texture>& target) {
+    if (!webDenoisePrepare_ || !accum_ || !aux_ || !target) return false;
+    const uint32_t w = traceWidth_, h = traceHeight_;
+    const uint64_t bytes = uint64_t(w) * h * 16;
+    if (!webDenoiseA_ || webDenoiseA_->getLength() < bytes) {
+        webDenoiseA_ = device_->createBuffer(bytes, GPU::BufferUsage::storage);
+        webDenoiseB_ = device_->createBuffer(bytes, GPU::BufferUsage::storage);
+    }
+    const uint64_t outBytes = WEB_OUT_FIRST_BYTE + webRowBytes(width_) * height_;
+    if (!webDenoiseOut_ || webDenoiseOut_->getLength() < outBytes) {
+        webDenoiseOut_ = device_->createBuffer(outBytes, (GPU::BufferUsage)(uint32_t(GPU::BufferUsage::storage) |
+                                                                            uint32_t(GPU::BufferUsage::copySrc)));
+    }
+    if (!webDenoiseA_ || !webDenoiseB_ || !webDenoiseOut_) return false;
+    struct DenoiseParams {
+        uint32_t size[2];
+        uint32_t step;
+        uint32_t toneMapping;
+        float exposure;
+        uint32_t scale;
+        uint32_t outSize[2];
+    };
+    // Prepare, five levels (1, 2, 4, 8, 16 pixels apart), finish: each with
+    // its own parameters; the levels alternate A -> B and B -> A.
+    constexpr int LEVELS = 5;
+    std::vector<std::shared_ptr<GPU::Buffer>> params;
+    std::vector<std::shared_ptr<GPU::BindGroup>> groups;
+    const auto group = [&](uint32_t step, const std::shared_ptr<GPU::Buffer>& src, const std::shared_ptr<GPU::Buffer>& dst) {
+        DenoiseParams p{{w, h}, step, static_cast<uint32_t>(toneMapping_), exposure_, std::max<uint32_t>(width_ / std::max(w, 1u), 1),
+                        {width_, height_}};
+        auto buffer = device_->createBuffer(sizeof(p), GPU::BufferUsage::uniform, &p);
+        if (!buffer) return std::shared_ptr<GPU::BindGroup>();
+        params.push_back(buffer);
+        GPU::BindGroupDescriptor desc{};
+        desc.layout = webDenoiseLayout_;
+        desc.entries = {{40, GPU::BufferBinding{accum_, 0, uint64_t(w) * h * 16}},
+                        {41, GPU::BufferBinding{aux_, 0, aux_->getLength()}},
+                        {42, GPU::BufferBinding{buffer, 0, sizeof(p)}},
+                        {43, GPU::BufferBinding{src, 0, bytes}},
+                        {44, GPU::BufferBinding{dst, 0, bytes}},
+                        {45, GPU::BufferBinding{webDenoiseOut_, 0, webDenoiseOut_->getLength()}}};
+        auto made = device_->createBindGroup(desc);
+        if (made) groups.push_back(made);
+        return made;
+    };
+    auto encoder = device_->createCommandEncoder();
+    if (!encoder) return false;
+    auto pass = encoder->beginComputePass();
+    if (!pass) return false;
+    const uint32_t gx = (w + 7) / 8, gy = (h + 7) / 8;
+    auto prepare = group(1, webDenoiseB_, webDenoiseA_);
+    if (!prepare) return false;
+    pass->setPipeline(webDenoisePrepare_);
+    pass->setBindGroup(0, prepare, {}, 0, 0);
+    pass->dispatchWorkgroups(gx, gy, 1);
+    bool inA = true;  // where the latest result is
+    pass->setPipeline(webDenoiseAtrous_);
+    for (int level = 0; level < LEVELS; ++level) {
+        auto g = inA ? group(1u << level, webDenoiseA_, webDenoiseB_) : group(1u << level, webDenoiseB_, webDenoiseA_);
+        if (!g) return false;
+        pass->setBindGroup(0, g, {}, 0, 0);
+        pass->dispatchWorkgroups(gx, gy, 1);
+        inA = !inA;
+    }
+    auto finish = inA ? group(1, webDenoiseA_, webDenoiseB_) : group(1, webDenoiseB_, webDenoiseA_);
+    if (!finish) return false;
+    pass->setPipeline(webDenoiseFinish_);
+    pass->setBindGroup(0, finish, {}, 0, 0);
+    pass->dispatchWorkgroups(gx, gy, 1);
+    pass->end();
+    encoder->copyBufferToTexture(webDenoiseOut_, WEB_OUT_FIRST_BYTE, webRowBytes(width_), target, 0, 0);
+    device_->submit(encoder->finish());
+    return true;
 }
 
 // A denoiseAsync() in progress: its inputs (copies of the samples, made on
@@ -2026,6 +2126,7 @@ struct PathTracer::DenoiseJob {
 };
 
 bool PathTracer::denoising() const {
+    if (webDenoised_) return true;  // (WebGPU: until collected)
     return denoiseJob_ && !denoiseJob_->done.load(std::memory_order_acquire);
 }
 
@@ -2099,11 +2200,32 @@ bool PathTracer::denoiseAsync() {
     denoiseJob_ = std::move(job);
     return true;
 #else
-    return false;
+    // WebGPU: on the GPU after the samples so far (the queue keeps the
+    // order), into a new texture collectDenoised() hands out.
+    if (!webDenoisePrepare_ || !accum_ || samples_ == 0 || webDenoised_) return false;  // (one not collected yet)
+    const auto start = std::chrono::steady_clock::now();
+    auto texture = device_->createTexture(GPU::TextureType::tt2d, GPU::PixelFormat::rgba8unorm, width_, height_, 1, 1, 1,
+                                          (GPU::TextureUsage)(uint32_t(GPU::TextureUsage::textureBinding) |
+                                                              uint32_t(GPU::TextureUsage::copySrc) |
+                                                              uint32_t(GPU::TextureUsage::copyDst)));
+    if (!texture || !webDenoise(texture)) return false;
+    webDenoised_ = std::move(texture);
+    webDenoisedSamples_ = samples_;
+    webDenoisedImage_ = image_;
+    denoiseMs_ = millisecondsSince(start);
+    return true;
 #endif
 }
 
 bool PathTracer::collectDenoised() {
+    if (webDenoised_) {
+        auto texture = std::move(webDenoised_);
+        if (webDenoisedImage_ != image_ || samples_ < webDenoisedSamples_) return false;
+        denoisedOutput_ = std::move(texture);
+        denoisedSamples_ = webDenoisedSamples_;
+        if (firstDenoisedMs_ == 0.0) firstDenoisedMs_ = static_cast<double>(nowNs() - imageStartNs_) * 1e-6;
+        return true;
+    }
     if (!denoiseJob_ || !denoiseJob_->done.load(std::memory_order_acquire)) return false;
     auto job = std::move(denoiseJob_);
     job->worker.join();

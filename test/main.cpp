@@ -7355,6 +7355,9 @@ TEST_F(OffscreenRenderTest, PathTracerPreviewsAtReducedResolution) {
 TEST_F(OffscreenRenderTest, PathTracerDenoiserQualitySettings) {
     if (!device) GTEST_SKIP() << "No GPU device available";
     if (!PathTracer::denoiserAvailable()) GTEST_SKIP() << "Built without the denoiser";
+#if defined(__EMSCRIPTEN__)
+    GTEST_SKIP() << "Open Image Denoise's settings (WebGPU has its own filter)";
+#endif
     namespace GPU = systems::leal::campello_gpu;
     auto sceneAsset = GLTF::loadGLTF(kGltfTriangleWithData, kNoOpLoader);
     auto asset = GLTF::loadGLTF(kGltfLineMaterials, kNoOpLoader);
@@ -8232,6 +8235,10 @@ TEST_F(OffscreenRenderTest, PathTracerMeasuresItsWork) {
         EXPECT_GT(tracer.stats().firstDenoisedMs, 0.0);
         const std::string automatic = tracer.denoiserDeviceType();
         EXPECT_FALSE(automatic.empty());
+#if defined(__EMSCRIPTEN__)
+        // WebGPU's own filter: no Open Image Denoise devices to choose.
+        EXPECT_EQ(automatic, "webgpu");
+#else
         // A GPU device only: its result, or a failure where the library
         // has none (no CPU fallback).
         tracer.setDenoiserDevice(PathTracer::DenoiserDevice::gpu);
@@ -8250,6 +8257,7 @@ TEST_F(OffscreenRenderTest, PathTracerMeasuresItsWork) {
                     gpu ? "available" : "not available in this build", cpuMs);
         tracer.setDenoiserDevice(PathTracer::DenoiserDevice::automatic);
         ASSERT_TRUE(tracer.denoise());
+#endif
     }
     std::printf("[PathTracer] 64x64: %.3f ms GPU per sample (mean %.3f), rebuild %.2f ms, denoise %.2f ms, "
                 "first denoised image %.2f ms\n",

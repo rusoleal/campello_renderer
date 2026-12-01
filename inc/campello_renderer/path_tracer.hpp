@@ -626,6 +626,20 @@ private:
     // one of them changed (encoded into `encoder`).
     bool gatherWebData(const std::shared_ptr<systems::leal::campello_gpu::CommandEncoder>& encoder, bool envSampled,
                        uint32_t portalCount);
+    // Its denoiser (path_tracer.wgsl's denoise*: an a-trous filter guided by
+    // the albedo, normals and variance): into `target` (submitted, not
+    // waited for); denoiseAsync()'s result until collectDenoised().
+    bool webDenoise(const std::shared_ptr<systems::leal::campello_gpu::Texture>& target);
+    std::shared_ptr<systems::leal::campello_gpu::BindGroupLayout> webDenoiseLayout_;
+    std::shared_ptr<systems::leal::campello_gpu::ComputePipeline> webDenoisePrepare_;
+    std::shared_ptr<systems::leal::campello_gpu::ComputePipeline> webDenoiseAtrous_;
+    std::shared_ptr<systems::leal::campello_gpu::ComputePipeline> webDenoiseFinish_;
+    std::shared_ptr<systems::leal::campello_gpu::Buffer> webDenoiseA_;
+    std::shared_ptr<systems::leal::campello_gpu::Buffer> webDenoiseB_;
+    std::shared_ptr<systems::leal::campello_gpu::Buffer> webDenoiseOut_;
+    std::shared_ptr<systems::leal::campello_gpu::Texture> webDenoised_;  // denoiseAsync()'s, not collected yet
+    uint32_t webDenoisedSamples_ = 0;
+    uint64_t webDenoisedImage_ = 0;
     std::shared_ptr<systems::leal::campello_gpu::Buffer> envTable_;
     std::vector<Portal> portals_;
     std::shared_ptr<systems::leal::campello_gpu::Buffer> portalBuffer_;  // as path_tracer.metal's Portal
