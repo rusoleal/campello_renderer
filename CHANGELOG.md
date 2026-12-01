@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+## [0.44.1] - 2026-12-01
+
+### Fixed
+- **Path tracing on WebGPU no longer queues a whole image's samples at once** (campello_gpu v0.39.1, whose WebGPU fences now wait for the GPU). `render()` waited for its earlier work by fences that were already signaled, so a caller rendering an image queued all of it: minutes of GPU work the browser can't interrupt, with the computer's screen frozen behind it. Now at most two dispatches are on the GPU, `sampleInFlight()` tells when to skip a frame, and with `setFrameBudget()` they are bands of that GPU time (timed with timestamp queries).
+
 ## [0.44.0] - 2026-12-01
 
 ### Added
