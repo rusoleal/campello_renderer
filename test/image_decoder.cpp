@@ -84,6 +84,9 @@ std::array<uint8_t, 4> renderCentre(const std::shared_ptr<systems::leal::campell
 }
 
 TEST(ImageDecoderTest, ImagesDecodedOnAnotherThreadRenderAsWhenDecodedBySetAsset) {
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+    GTEST_SKIP() << "no threads in this build";
+#endif
     auto device = systems::leal::campello_gpu::Device::createDefaultDevice(nullptr);
     if (!device) GTEST_SKIP() << "no GPU device";
     const auto ahead = renderCentre(device, loadRedQuad(), true);
@@ -147,6 +150,9 @@ std::shared_ptr<GLTF> loadRedKtx2Quad() {
 }
 
 TEST(ImageDecoderTest, Ktx2OnlyTexturesAreSampled) {
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+    GTEST_SKIP() << "no threads in this build";
+#endif
     if (!systems::leal::campello_image::canEncode()) GTEST_SKIP() << "no KTX2 encoder";
     auto device = systems::leal::campello_gpu::Device::createDefaultDevice(nullptr);
     if (!device) GTEST_SKIP() << "no GPU device";

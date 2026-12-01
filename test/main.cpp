@@ -1777,11 +1777,17 @@ TEST_F(OffscreenRenderTest, EquirectangularMapFromMemoryTurnsAboutTheUpAxis) {
     ASSERT_NE(turnedZ, nullptr);
     EXPECT_LT(redness(turnedZ, 0), -0.5f);
     EXPECT_GT(redness(turnedZ, 2), 0.5f);
-    // Prepared on another thread (no GPU), then uploaded: the same map.
+    // Prepared on another thread (no GPU; inline in a build without
+    // threads), then uploaded: the same map.
     std::shared_ptr<Renderer::EnvironmentFaces> faces;
-    std::thread([&] {
+    const auto prepare = [&] {
         faces = Renderer::prepareEquirectangularEnvironmentMap(bytes, hdr.size(), Renderer::UpAxis::z, FACE, quarter);
-    }).join();
+    };
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+    prepare();
+#else
+    std::thread(prepare).join();
+#endif
     ASSERT_NE(faces, nullptr);
     EXPECT_EQ(faces->size, FACE);
     EXPECT_TRUE(faces->halfFloat);
@@ -7173,10 +7179,11 @@ TEST_F(OffscreenRenderTest, PathTracerAimsAtLightPortals) {
                                       (GPU::TextureUsage)(uint32_t(GPU::TextureUsage::textureBinding) |
                                                           uint32_t(GPU::TextureUsage::copyDst)));
     ASSERT_NE(cube, nullptr);
-    std::vector<float> texels(6 * 4 * 4 * 4, 1.0f);
+    // Rows of 256 bytes (WebGPU's alignment for buffer to texture copies).
+    std::vector<float> texels(6 * 4 * 64, 1.0f);
     auto staging = device->createBuffer(texels.size() * 4, GPU::BufferUsage::copySrc, texels.data());
     auto encoder = device->createCommandEncoder();
-    for (uint32_t face = 0; face < 6; ++face) encoder->copyBufferToTexture(staging, face * 4 * 4 * 16, 4 * 16, cube, 0, face);
+    for (uint32_t face = 0; face < 6; ++face) encoder->copyBufferToTexture(staging, face * 4 * 256, 256, cube, 0, face);
     auto fence = device->createFence();
     device->submit(encoder->finish(), fence);
     fence->wait();

@@ -57,6 +57,8 @@ namespace systems::leal::campello_gpu {
 class AccelerationStructure;
 class Buffer;
 class CommandBuffer;
+class CommandEncoder;
+class Sampler;
 class ComputePipeline;
 class RayTracingPipeline;
 class BindGroupLayout;
@@ -82,7 +84,7 @@ public:
     /// Whether this device can path trace (ray tracing, a backend with the
     /// path tracing shaders: Metal).
     [[nodiscard]] bool supported() const noexcept {
-        return pipeline_ != nullptr;
+        return pipeline_ != nullptr || webPipeline_ != nullptr;
     }
 
     /// Adds samples per pixel of `scene` at `width` x `height` to output()
@@ -606,6 +608,24 @@ private:
     bool buildEnvironmentTable(const std::shared_ptr<systems::leal::campello_gpu::Texture>& environment);
     std::shared_ptr<systems::leal::campello_gpu::RayTracingPipeline> envPipeline_;
     std::shared_ptr<systems::leal::campello_gpu::BindGroupLayout> envLayout_;
+
+    // WebGPU (campello_gpu's software ray tracing; shaders/webgpu/
+    // path_tracer*.wgsl): compute pipelines with inline ray queries, the
+    // instances, materials and light tables in one buffer (webData_), the
+    // image written to a buffer and copied into output_ (webOut_).
+    std::shared_ptr<systems::leal::campello_gpu::ComputePipeline> webPipeline_;
+    std::shared_ptr<systems::leal::campello_gpu::ComputePipeline> webEnvPipeline_;
+    std::shared_ptr<systems::leal::campello_gpu::Sampler> webEnvSampler_;
+    std::shared_ptr<systems::leal::campello_gpu::Sampler> webTexSampler_;
+    std::shared_ptr<systems::leal::campello_gpu::Buffer> webData_;
+    std::shared_ptr<systems::leal::campello_gpu::Buffer> webOut_;
+    uint64_t webDataKey_ = 0;      // the buffers webData_ was gathered from
+    uint32_t webOffsets_[8] = {};  // TraceUniforms::webOffsets, webOffsets2
+    bool webMasked_ = false;       // some materials alpha-masked (alpha tested hits)
+    // Gathers webData_ from instances_, materials_ and the light tables when
+    // one of them changed (encoded into `encoder`).
+    bool gatherWebData(const std::shared_ptr<systems::leal::campello_gpu::CommandEncoder>& encoder, bool envSampled,
+                       uint32_t portalCount);
     std::shared_ptr<systems::leal::campello_gpu::Buffer> envTable_;
     std::vector<Portal> portals_;
     std::shared_ptr<systems::leal::campello_gpu::Buffer> portalBuffer_;  // as path_tracer.metal's Portal
