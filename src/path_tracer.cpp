@@ -21,6 +21,8 @@
 #include <campello_gpu/fence.hpp>
 #include <campello_gpu/ray_tracing_pass_encoder.hpp>
 #include <campello_gpu/ray_tracing_pipeline.hpp>
+#include <campello_gpu/sampler.hpp>
+#include <campello_gpu/descriptors/sampler_descriptor.hpp>
 #include <campello_gpu/texture.hpp>
 
 #include <algorithm>
@@ -32,6 +34,10 @@
 
 #if defined(__APPLE__)
 #include "shaders/metal_path_tracer.h"
+#endif
+#if defined(__EMSCRIPTEN__)
+#include "shaders/webgpu_path_tracer.h"
+#include <string>
 #endif
 
 #if defined(CAMPELLO_RENDERER_DENOISER)
@@ -79,7 +85,17 @@ struct TraceUniforms {
     float probeSpacing[4];
     uint32_t probeCount[4];  // xyz probes per axis, w rays per probe
     float probeRotation[16];
+    uint32_t webOffsets[8];  // WebGPU (path_tracer.wgsl): where things are in its buffers
 };
+
+// WebGPU (shaders/webgpu/path_tracer*.wgsl).
+constexpr uint32_t MAX_WEB_TEXTURES = 15;    // 16 sampled textures per stage, less the sky
+constexpr uint32_t FIRST_WEB_TEXTURE = 10;   // texture bindings 10..24
+constexpr uint64_t WEB_TRI_BYTES = 7 * 16;   // per triangle: TRI_STRIDE vec4s
+constexpr uint64_t WEB_OUT_FIRST_BYTE = 256;  // the image in webOut_ (OUT_FIRST_WORD)
+constexpr uint64_t webRowBytes(uint32_t width) {
+    return (uint64_t(width) * 4 + 255) / 256 * 256;
+}
 
 struct EmissiveParams {
     uint32_t triangleCount;
@@ -375,6 +391,128 @@ PathTracer::PathTracer(std::shared_ptr<GPU::Device> device)
     if (normalsPipeline_) {
         pipeline_ = device_->createRayTracingPipeline(traceDesc);
     }
+#elif defined(__EMSCRIPTEN__)
+    // WebGPU: campello_gpu's software ray tracing, inline queries from
+    // compute shaders (shaders/webgpu/path_tracer*.wgsl).
+    if (!device_ || device_->getRayTracingCapabilities().tier == GPU::RayTracingTier::none) return;
+    using BufferType = GPU::EntryObjectBufferType;
+    const auto buffer = [](uint32_t binding, BufferType type) {
+        GPU::EntryObject e{};
+        e.binding = binding;
+        e.type = GPU::EntryObjectType::buffer;
+        e.visibility = GPU::ShaderStage::compute;
+        e.data.buffer.hasDinamicOffaset = false;
+        e.data.buffer.minBindingSize = 0;
+        e.data.buffer.type = type;
+        return e;
+    };
+    const auto texture = [](uint32_t binding, GPU::TextureType dimension) {
+        GPU::EntryObject e{};
+        e.binding = binding;
+        e.type = GPU::EntryObjectType::texture;
+        e.visibility = GPU::ShaderStage::compute;
+        e.data.texture = {false, GPU::EntryObjectTextureType::ttFloat, dimension};
+        return e;
+    };
+    const auto sampler = [](uint32_t binding) {
+        GPU::EntryObject e{};
+        e.binding = binding;
+        e.type = GPU::EntryObjectType::sampler;
+        e.visibility = GPU::ShaderStage::compute;
+        e.data.sampler.type = GPU::EntryObjectSamplerType::filtering;
+        return e;
+    };
+    const auto compute = [&](const std::shared_ptr<GPU::ShaderModule>& module, const char* entry,
+                             const std::shared_ptr<GPU::BindGroupLayout>& layout) -> std::shared_ptr<GPU::ComputePipeline> {
+        if (!module || !layout) return nullptr;
+        GPU::PipelineLayoutDescriptor pl{};
+        pl.bindGroupLayouts = {layout};
+        GPU::ComputePipelineDescriptor desc{};
+        desc.compute = {module, entry};
+        desc.layout = device_->createPipelineLayout(pl);
+        return device_->createComputePipeline(desc);
+    };
+    // The trace shader's texture bindings and their switch.
+    std::string source = shaders::kPathTracerWebGpuShader;
+    std::string bindings;
+    std::string cases;
+    for (uint32_t i = 0; i < MAX_WEB_TEXTURES; ++i) {
+        const std::string n = std::to_string(i);
+        bindings += "@group(0) @binding(" + std::to_string(FIRST_WEB_TEXTURE + i) + ") var texture" + n + ": texture_2d<f32>;\n";
+        cases += "        case " + n + ": { return textureSampleLevel(texture" + n + ", texSampler, uv, 0.0); }\n";
+    }
+    const auto fill = [&source](const std::string& marker, const std::string& text) {
+        const size_t at = source.find(marker);
+        if (at != std::string::npos) source.replace(at, marker.size(), text);
+    };
+    fill("//@TEXTURE_BINDINGS@", bindings);
+    fill("//@TEXTURE_CASES@", cases);
+    auto setup = device_->createShaderModule(shaders::kPathTracerSetupWebGpuShader);
+    auto trace = device_->createShaderModule(source.c_str());
+    if (!setup || !trace) return;
+    {
+        GPU::BindGroupLayoutDescriptor desc{};
+        desc.entries = {buffer(0, BufferType::readOnlyStorage), buffer(1, BufferType::readOnlyStorage),
+                        buffer(2, BufferType::storage),         buffer(3, BufferType::uniform),
+                        buffer(4, BufferType::readOnlyStorage), buffer(5, BufferType::readOnlyStorage)};
+        normalsLayout_ = device_->createBindGroupLayout(desc);
+    }
+    {
+        GPU::BindGroupLayoutDescriptor desc{};
+        desc.entries = {buffer(10, BufferType::readOnlyStorage), buffer(11, BufferType::readOnlyStorage),
+                        buffer(12, BufferType::storage), buffer(13, BufferType::uniform)};
+        emissiveLayout_ = device_->createBindGroupLayout(desc);
+    }
+    {
+        GPU::BindGroupLayoutDescriptor desc{};
+        desc.entries = {buffer(20, BufferType::storage), buffer(21, BufferType::uniform),
+                        texture(22, GPU::TextureType::ttCube), sampler(23)};
+        envLayout_ = device_->createBindGroupLayout(desc);
+    }
+    {
+        GPU::BindGroupLayoutDescriptor desc{};
+        GPU::EntryObject scene{};
+        scene.binding = 0;
+        scene.type = GPU::EntryObjectType::accelerationStructure;
+        scene.visibility = GPU::ShaderStage::compute;
+        desc.entries = {scene,
+                        buffer(1, BufferType::storage),
+                        buffer(2, BufferType::uniform),
+                        buffer(3, BufferType::readOnlyStorage),
+                        buffer(4, BufferType::readOnlyStorage),
+                        buffer(5, BufferType::storage),
+                        buffer(6, BufferType::storage),
+                        texture(7, GPU::TextureType::ttCube),
+                        sampler(8),
+                        sampler(9)};
+        for (uint32_t i = 0; i < MAX_WEB_TEXTURES; ++i) desc.entries.push_back(texture(FIRST_WEB_TEXTURE + i, GPU::TextureType::tt2d));
+        traceLayout_ = device_->createBindGroupLayout(desc);
+    }
+    GPU::SamplerDescriptor linear{};
+    linear.magFilter = GPU::FilterMode::fmLinear;
+    linear.minFilter = GPU::FilterMode::fmLinearMipmapLinear;
+    webEnvSampler_ = device_->createSampler(linear);
+    linear.addressModeU = GPU::WrapMode::repeat;
+    linear.addressModeV = GPU::WrapMode::repeat;
+    webTexSampler_ = device_->createSampler(linear);
+    if (!webEnvSampler_ || !webTexSampler_) return;
+    normalsPipeline_ = compute(setup, "faceNormals", normalsLayout_);
+    emissivePipeline_ = compute(setup, "emissiveTriangles", emissiveLayout_);  // optional, as on Metal
+    webEnvPipeline_ = compute(setup, "environmentLuminance", envLayout_);       // optional
+    if (normalsPipeline_) webPipeline_ = compute(trace, "pathTrace", traceLayout_);
+    {
+        // The denoiser (optional: without it, denoise() fails as without
+        // Open Image Denoise).
+        GPU::BindGroupLayoutDescriptor desc{};
+        desc.entries = {buffer(40, BufferType::readOnlyStorage), buffer(41, BufferType::readOnlyStorage),
+                        buffer(42, BufferType::uniform),         buffer(43, BufferType::readOnlyStorage),
+                        buffer(44, BufferType::storage),         buffer(45, BufferType::storage)};
+        webDenoiseLayout_ = device_->createBindGroupLayout(desc);
+        webDenoisePrepare_ = compute(trace, "denoisePrepare", webDenoiseLayout_);
+        webDenoiseAtrous_ = compute(trace, "denoiseAtrous", webDenoiseLayout_);
+        webDenoiseFinish_ = compute(trace, "denoiseFinish", webDenoiseLayout_);
+        if (!webDenoisePrepare_ || !webDenoiseAtrous_ || !webDenoiseFinish_) webDenoisePrepare_.reset();
+    }
 #endif
 }
 
@@ -481,7 +619,7 @@ bool PathTracer::rebuild(const RenderScene& scene, const Renderer& renderer, boo
                 if (!texture) return int32_t(-1);
                 auto [texIt, newTexture] = textureIndex.emplace(texture.get(), static_cast<int32_t>(textures_.size()));
                 if (newTexture) {
-                    if (textures_.size() < MAX_TEXTURES) {
+                    if (textures_.size() < (webPipeline_ ? MAX_WEB_TEXTURES : MAX_TEXTURES)) {
                         textures_.push_back(texture);
                     } else {
                         texIt->second = -1;
@@ -591,15 +729,24 @@ bool PathTracer::rebuild(const RenderScene& scene, const Renderer& renderer, boo
     triangles_ = triangleTotal;
     instanceCount_ = static_cast<uint32_t>(tlasDesc.instances.size());
 
+    // (Copied from on WebGPU, into webData_.)
+    const auto tableUsage = (GPU::BufferUsage)(uint32_t(GPU::BufferUsage::storage) | uint32_t(GPU::BufferUsage::copySrc));
     if (!transformsOnly) {
-        normals_ = device_->createBuffer(std::max<uint64_t>(triangleTotal, 1) * 16, GPU::BufferUsage::storage);
-        uvs_ = device_->createBuffer(std::max<uint64_t>(triangleTotal, 1) * 32, GPU::BufferUsage::storage);
-        vertexNormals_ = device_->createBuffer(std::max<uint64_t>(triangleTotal, 1) * 48, GPU::BufferUsage::storage);
-        tangents_ = device_->createBuffer(std::max<uint64_t>(triangleTotal, 1) * 16, GPU::BufferUsage::storage);
+        if (webPipeline_) {
+            // One buffer of TRI_STRIDE vec4s per triangle (path_tracer.wgsl).
+            normals_ = device_->createBuffer(std::max<uint64_t>(triangleTotal, 1) * WEB_TRI_BYTES, GPU::BufferUsage::storage);
+            uvs_ = vertexNormals_ = tangents_ = normals_;
+        } else {
+            normals_ = device_->createBuffer(std::max<uint64_t>(triangleTotal, 1) * 16, GPU::BufferUsage::storage);
+            uvs_ = device_->createBuffer(std::max<uint64_t>(triangleTotal, 1) * 32, GPU::BufferUsage::storage);
+            vertexNormals_ = device_->createBuffer(std::max<uint64_t>(triangleTotal, 1) * 48, GPU::BufferUsage::storage);
+            tangents_ = device_->createBuffer(std::max<uint64_t>(triangleTotal, 1) * 16, GPU::BufferUsage::storage);
+        }
         if (!vertexNormals_ || !tangents_) return false;
-        materials_ = device_->createBuffer(materials.size() * sizeof(MaterialInfo), GPU::BufferUsage::storage, materials.data());
+        materials_ = device_->createBuffer(materials.size() * sizeof(MaterialInfo), tableUsage, materials.data());
+        webMasked_ = std::any_of(materials.begin(), materials.end(), [](const MaterialInfo& m) { return m.alphaCutoff > 0.0f; });
     }
-    instances_ = device_->createBuffer(instanceInfo.size() * sizeof(InstanceInfo), GPU::BufferUsage::storage, instanceInfo.data());
+    instances_ = device_->createBuffer(instanceInfo.size() * sizeof(InstanceInfo), tableUsage, instanceInfo.data());
     tlas_ = device_->createTopLevelAccelerationStructure(tlasDesc);
     if (!normals_ || !uvs_ || !materials_ || !instances_ || !tlas_) return false;
 
@@ -635,21 +782,35 @@ bool PathTracer::rebuild(const RenderScene& scene, const Renderer& renderer, boo
             const auto& vertexNormalsIn = normalKind != 0 ? mesh->vertexBuffers[Renderer::VERTEX_SLOT_NORMAL] : positions;
             GPU::BindGroupDescriptor desc{};
             desc.layout = normalsLayout_;
-            desc.entries = {{0, GPU::BufferBinding{positions, 0, positions->getLength()}},
-                            {1, GPU::BufferBinding{indices, 0, indices->getLength()}},
-                            {2, GPU::BufferBinding{normals_, 0, normals_->getLength()}},
-                            {3, GPU::BufferBinding{paramsBuffer, 0, sizeof(params)}},
-                            {4, GPU::BufferBinding{texcoords, 0, texcoords->getLength()}},
-                            {5, GPU::BufferBinding{uvs_, 0, uvs_->getLength()}},
-                            {6, GPU::BufferBinding{vertexNormalsIn, 0, vertexNormalsIn->getLength()}},
-                            {7, GPU::BufferBinding{vertexNormals_, 0, vertexNormals_->getLength()}},
-                            {8, GPU::BufferBinding{tangents_, 0, tangents_->getLength()}}};
+            if (webPipeline_) {
+                // (Storage bindings are whole 4-byte words; campello_gpu pads
+                // WebGPU buffers to them, e.g. three 16-bit indices.)
+                const auto words = [](const std::shared_ptr<GPU::Buffer>& b) { return (b->getLength() + 3) / 4 * 4; };
+                desc.entries = {{0, GPU::BufferBinding{positions, 0, words(positions)}},
+                                {1, GPU::BufferBinding{indices, 0, words(indices)}},
+                                {2, GPU::BufferBinding{normals_, 0, normals_->getLength()}},
+                                {3, GPU::BufferBinding{paramsBuffer, 0, sizeof(params)}},
+                                {4, GPU::BufferBinding{texcoords, 0, words(texcoords)}},
+                                {5, GPU::BufferBinding{vertexNormalsIn, 0, words(vertexNormalsIn)}}};
+            } else {
+                desc.entries = {{0, GPU::BufferBinding{positions, 0, positions->getLength()}},
+                                {1, GPU::BufferBinding{indices, 0, indices->getLength()}},
+                                {2, GPU::BufferBinding{normals_, 0, normals_->getLength()}},
+                                {3, GPU::BufferBinding{paramsBuffer, 0, sizeof(params)}},
+                                {4, GPU::BufferBinding{texcoords, 0, texcoords->getLength()}},
+                                {5, GPU::BufferBinding{uvs_, 0, uvs_->getLength()}},
+                                {6, GPU::BufferBinding{vertexNormalsIn, 0, vertexNormalsIn->getLength()}},
+                                {7, GPU::BufferBinding{vertexNormals_, 0, vertexNormals_->getLength()}},
+                                {8, GPU::BufferBinding{tangents_, 0, tangents_->getLength()}}};
+            }
             auto group = device_->createBindGroup(desc);
             if (!group) continue;
             groups.push_back(group);
             pass->setBindGroup(0, group, {}, 0, 0);
-            // Threadgroups are the pipeline's SIMD width (8 or more threads).
-            pass->dispatchWorkgroups((entry.triangleCount + 7) / 8, 1, 1);
+            // Threadgroups are the pipeline's SIMD width (8 or more threads);
+            // WebGPU's workgroups are 64.
+            const uint32_t perGroup = webPipeline_ ? 64 : 8;
+            pass->dispatchWorkgroups((entry.triangleCount + perGroup - 1) / perGroup, 1, 1);
         }
         pass->end();
     }
@@ -684,15 +845,21 @@ bool PathTracer::rebuild(const RenderScene& scene, const Renderer& renderer, boo
                     const auto& indices = e.mesh->indexBuffer ? e.mesh->indexBuffer : positions;
                     GPU::BindGroupDescriptor desc{};
                     desc.layout = emissiveLayout_;
-                    desc.entries = {{0, GPU::BufferBinding{positions, 0, positions->getLength()}},
-                                    {1, GPU::BufferBinding{indices, 0, indices->getLength()}},
-                                    {2, GPU::BufferBinding{emissives, 0, emissives->getLength()}},
-                                    {3, GPU::BufferBinding{paramsBuffer, 0, sizeof(params)}}};
+                    // (WebGPU: bindings 10..13, whole words; path_tracer_setup.wgsl.)
+                    const uint32_t first = webPipeline_ ? 10 : 0;
+                    const auto bytes = [this](const std::shared_ptr<GPU::Buffer>& b) {
+                        return webPipeline_ ? (b->getLength() + 3) / 4 * 4 : b->getLength();
+                    };
+                    desc.entries = {{first, GPU::BufferBinding{positions, 0, bytes(positions)}},
+                                    {first + 1, GPU::BufferBinding{indices, 0, bytes(indices)}},
+                                    {first + 2, GPU::BufferBinding{emissives, 0, emissives->getLength()}},
+                                    {first + 3, GPU::BufferBinding{paramsBuffer, 0, sizeof(params)}}};
                     auto group = device_->createBindGroup(desc);
                     if (!group) continue;
                     groups.push_back(group);
                     pass->setBindGroup(0, group, {}, 0, 0);
-                    pass->dispatchWorkgroups((e.triangles + 7) / 8, 1, 1);
+                    const uint32_t perGroup = webPipeline_ ? 64 : 8;
+                    pass->dispatchWorkgroups((e.triangles + perGroup - 1) / perGroup, 1, 1);
                 }
                 pass->end();
             }
@@ -728,7 +895,7 @@ bool PathTracer::rebuild(const RenderScene& scene, const Renderer& renderer, boo
                 for (uint32_t i = 0; i < emissiveTotal; ++i) {
                     table[i * 2 + 1] = static_cast<float>(double(table[i * 2]) - (i > 0 ? double(table[(i - 1) * 2]) : 0.0));
                 }
-                lightTable_ = device_->createBuffer(table.size() * sizeof(float), GPU::BufferUsage::storage, table.data());
+                lightTable_ = device_->createBuffer(table.size() * sizeof(float), tableUsage, table.data());
                 if (lightTable_) {
                     emissives_ = emissives;
                     emissiveCount_ = emissiveTotal;
@@ -849,7 +1016,7 @@ std::vector<PathTracer::Portal> PathTracer::portalsFromGlass(const RenderScene& 
 bool PathTracer::buildEnvironmentTable(const std::shared_ptr<GPU::Texture>& environment) {
     envTableSource_ = environment.get();
     envResolution_ = 0;
-    if (!envPipeline_ || !environment) return false;
+    if ((!envPipeline_ && !webEnvPipeline_) || !environment) return false;
     constexpr uint32_t R = ENV_RESOLUTION;
     constexpr uint32_t count = 6 * R * R;
     auto weights = device_->createBuffer(count * sizeof(float), (GPU::BufferUsage)(uint32_t(GPU::BufferUsage::storage) |
@@ -859,13 +1026,27 @@ bool PathTracer::buildEnvironmentTable(const std::shared_ptr<GPU::Texture>& envi
     if (!weights || !paramsBuffer) return false;
     GPU::BindGroupDescriptor desc{};
     desc.layout = envLayout_;
-    desc.entries = {{0, GPU::BufferBinding{weights, 0, weights->getLength()}},
-                    {1, GPU::BufferBinding{paramsBuffer, 0, sizeof(params)}},
-                    {0, environment}};
+    if (webEnvPipeline_) {
+        desc.entries = {{20, GPU::BufferBinding{weights, 0, weights->getLength()}},
+                        {21, GPU::BufferBinding{paramsBuffer, 0, sizeof(params)}},
+                        {22, environment},
+                        {23, webEnvSampler_}};
+    } else {
+        desc.entries = {{0, GPU::BufferBinding{weights, 0, weights->getLength()}},
+                        {1, GPU::BufferBinding{paramsBuffer, 0, sizeof(params)}},
+                        {0, environment}};
+    }
     auto group = device_->createBindGroup(desc);
     auto encoder = device_->createCommandEncoder();
     if (!group || !encoder) return false;
-    if (auto pass = encoder->beginRayTracingPass()) {
+    if (webEnvPipeline_) {
+        if (auto pass = encoder->beginComputePass()) {
+            pass->setPipeline(webEnvPipeline_);
+            pass->setBindGroup(0, group, {}, 0, 0);
+            pass->dispatchWorkgroups((6 * R + 7) / 8, (R + 7) / 8, 1);
+            pass->end();
+        }
+    } else if (auto pass = encoder->beginRayTracingPass()) {
         pass->setPipeline(envPipeline_);
         pass->setBindGroup(0, group);
         pass->traceRays(6 * R, R, 1);
@@ -909,13 +1090,50 @@ bool PathTracer::buildEnvironmentTable(const std::shared_ptr<GPU::Texture>& envi
     for (uint32_t i = 0; i < count; ++i) {
         table[i].pdf = static_cast<float>(double(table[i].cdf) - (i > 0 ? double(table[i - 1].cdf) : 0.0));
     }
-    envTable_ = device_->createBuffer(table.size() * sizeof(EnvTexel), GPU::BufferUsage::storage, table.data());
+    envTable_ = device_->createBuffer(table.size() * sizeof(EnvTexel),
+                                      (GPU::BufferUsage)(uint32_t(GPU::BufferUsage::storage) | uint32_t(GPU::BufferUsage::copySrc)),
+                                      table.data());
     if (!envTable_) return false;
     envResolution_ = R;
     return true;
 }
 
+bool PathTracer::gatherWebData(const std::shared_ptr<GPU::CommandEncoder>& encoder, bool envSampled, uint32_t portalCount) {
+    // The sections, in order (path_tracer.wgsl): instances, materials, the
+    // sky's table, portals, emissive triangles, their distribution; each
+    // from a vec4 boundary.
+    const std::shared_ptr<GPU::Buffer> sources[6] = {instances_, materials_, envSampled ? envTable_ : nullptr,
+                                                     portalCount > 0 ? portalBuffer_ : nullptr,
+                                                     emissiveCount_ > 0 ? emissives_ : nullptr,
+                                                     emissiveCount_ > 0 ? lightTable_ : nullptr};
+    uint64_t key = 1469598103934665603ull;
+    for (const auto& source : sources) {
+        const void* p = source.get();
+        mix(key, &p, sizeof(p));
+    }
+    const uint32_t rebuilds[2] = {fullRebuilds_, transformRebuilds_};
+    mix(key, rebuilds, sizeof(rebuilds));
+    if (webData_ && key == webDataKey_) return true;
+    uint64_t offsets[6] = {};
+    uint64_t total = 0;
+    for (int i = 0; i < 6; ++i) {
+        offsets[i] = total;
+        if (sources[i]) total += (sources[i]->getLength() + 15) / 16 * 16;
+    }
+    webData_ = device_->createBuffer(std::max<uint64_t>(total, 16),
+                                     (GPU::BufferUsage)(uint32_t(GPU::BufferUsage::storage) | uint32_t(GPU::BufferUsage::copyDst)));
+    if (!webData_) return false;
+    for (int i = 0; i < 6; ++i) {
+        if (sources[i]) encoder->copyBufferToBuffer(sources[i], 0, webData_, offsets[i], sources[i]->getLength() / 4 * 4);
+    }
+    // In vec4s: materials, the sky's table, portals, emissives, their distribution.
+    for (int i = 0; i < 5; ++i) webOffsets_[i] = static_cast<uint32_t>(offsets[i + 1] / 16);
+    webDataKey_ = key;
+    return true;
+}
+
 bool PathTracer::traceReflections(const RenderScene& scene, const Renderer& renderer, const GBufferTargets& gbuffer) {
+    if (webPipeline_) return false;  // (WebGPU: images only; path_tracer.wgsl)
     if (!supported() || !gbuffer.normalRoughness || !gbuffer.depth || gbuffer.width == 0 || gbuffer.height == 0) return false;
     reflectionGBuffer_ = &gbuffer;
     const bool ok = render(scene, renderer, gbuffer.width, gbuffer.height);
@@ -924,6 +1142,7 @@ bool PathTracer::traceReflections(const RenderScene& scene, const Renderer& rend
 }
 
 bool PathTracer::traceGlobalIllumination(const RenderScene& scene, const Renderer& renderer, const GBufferTargets& gbuffer) {
+    if (webPipeline_) return false;  // (WebGPU: images only; path_tracer.wgsl)
     if (!supported() || !gbuffer.normalRoughness || !gbuffer.depth || gbuffer.width == 0 || gbuffer.height == 0) return false;
     reflectionGBuffer_ = &gbuffer;
     giRequest_ = true;
@@ -934,6 +1153,7 @@ bool PathTracer::traceGlobalIllumination(const RenderScene& scene, const Rendere
 }
 
 bool PathTracer::traceProbeRays(const RenderScene& scene, const Renderer& renderer, const ProbeRays& rays) {
+    if (webPipeline_) return false;  // (WebGPU: images only; path_tracer.wgsl)
     const uint32_t probes = rays.count[0] * rays.count[1] * rays.count[2];
     if (!supported() || probes == 0 || rays.raysPerProbe == 0) return false;
     probeRequest_ = &rays;
@@ -1042,8 +1262,13 @@ bool PathTracer::render(const RenderScene& sceneIn, const Renderer& renderer, ui
         const auto readable = (GPU::BufferUsage)(uint32_t(GPU::BufferUsage::storage) | uint32_t(GPU::BufferUsage::copyDst) |
                                                  uint32_t(GPU::BufferUsage::copySrc));
         accum_ = device_->createBuffer((uint64_t)width * height * 16, readable);
-        aux_ = device_->createBuffer((uint64_t)width * height * 32, readable);
-        moments_ = device_->createBuffer((uint64_t)width * height * 4, readable);
+        // (WebGPU: the moments after the guides, a vec4 each; path_tracer.wgsl.)
+        aux_ = device_->createBuffer((uint64_t)width * height * (webPipeline_ ? 48 : 32), readable);
+        moments_ = webPipeline_ ? aux_ : device_->createBuffer((uint64_t)width * height * 4, readable);
+        if (webPipeline_) {
+            webOut_ = device_->createBuffer(WEB_OUT_FIRST_BYTE + webRowBytes(width) * height, readable);
+            if (!webOut_) return false;
+        }
         output_ = device_->createTexture(GPU::TextureType::tt2d, GPU::PixelFormat::rgba8unorm, width, height, 1, 1, 1,
                                          (GPU::TextureUsage)(uint32_t(GPU::TextureUsage::storageBinding) |
                                                              uint32_t(GPU::TextureUsage::textureBinding) |
@@ -1248,7 +1473,9 @@ bool PathTracer::render(const RenderScene& sceneIn, const Renderer& renderer, ui
             infos.push_back(info);
         }
         portalBuffer_ = infos.empty() ? nullptr
-                                      : device_->createBuffer(infos.size() * sizeof(PortalInfo), GPU::BufferUsage::storage,
+                                      : device_->createBuffer(infos.size() * sizeof(PortalInfo),
+                                                              (GPU::BufferUsage)(uint32_t(GPU::BufferUsage::storage) |
+                                                                                 uint32_t(GPU::BufferUsage::copySrc)),
                                                               infos.data());
         portalCount_ = portalBuffer_ ? static_cast<uint32_t>(infos.size()) : 0u;
         portalsDirty_ = false;
@@ -1263,103 +1490,153 @@ bool PathTracer::render(const RenderScene& sceneIn, const Renderer& renderer, ui
     u.camera[0] = projection_ == Projection::perspective ? apertureRadius_ : 0.0f;
     u.camera[1] = focusDistance_;
     u.camera[2] = static_cast<float>(toneMapping_);
+    // WebGPU: the instances, materials and light tables gathered into one
+    // buffer (before the trace, in its command encoder).
+    std::shared_ptr<GPU::CommandEncoder> webEncoder;
+    if (webPipeline_) {
+        webEncoder = device_->createCommandEncoder();
+        if (!webEncoder || !gatherWebData(webEncoder, envSampled, portalCount)) return false;
+        std::copy(std::begin(webOffsets_), std::end(webOffsets_), u.webOffsets);
+        u.webOffsets[5] = webMasked_ ? 1u : 0u;
+        u.webOffsets[6] = width_;
+        u.webOffsets[7] = height_;
+    }
     auto& uniforms = uniformSlots_[slot];
     if (!uniforms) uniforms = device_->createBuffer(sizeof(TraceUniforms), GPU::BufferUsage::uniform);
     if (!uniforms) return false;
     uniforms->upload(0, sizeof(u), &u);
 
-    GPU::BindGroupDescriptor desc{};
-    desc.layout = traceLayout_;
-    desc.entries = {{0, tlas_},
-                    {1, GPU::BufferBinding{accum_, 0, accum_->getLength()}},
-                    {2, GPU::BufferBinding{uniforms, 0, sizeof(TraceUniforms)}},
-                    {3, GPU::BufferBinding{instances_, 0, instances_->getLength()}},
-                    {4, GPU::BufferBinding{materials_, 0, materials_->getLength()}},
-                    {5, GPU::BufferBinding{normals_, 0, normals_->getLength()}},
-                    {6, GPU::BufferBinding{aux_, 0, aux_->getLength()}},
-                    {7, GPU::BufferBinding{uvs_, 0, uvs_->getLength()}},
-                    {8, envSampled ? GPU::BufferBinding{envTable_, 0, envTable_->getLength()}
-                                   : GPU::BufferBinding{uvs_, 0, uvs_->getLength()}},  // unused without a table
-                    {9, portalCount > 0 ? GPU::BufferBinding{portalBuffer_, 0, portalBuffer_->getLength()}
-                                        : GPU::BufferBinding{uvs_, 0, uvs_->getLength()}},  // unused without portals
-                    {10, GPU::BufferBinding{moments_, 0, moments_->getLength()}},
-                    {11, GPU::BufferBinding{converged, 0, converged->getLength()}},
-                    {12, GPU::BufferBinding{vertexNormals_, 0, vertexNormals_->getLength()}},
-                    {13, GPU::BufferBinding{tangents_, 0, tangents_->getLength()}},
-                    {14, emissiveCount_ > 0 ? GPU::BufferBinding{emissives_, 0, emissives_->getLength()}
-                                            : GPU::BufferBinding{uvs_, 0, uvs_->getLength()}},  // unused without emitters
-                    {15, emissiveCount_ > 0 ? GPU::BufferBinding{lightTable_, 0, lightTable_->getLength()}
-                                            : GPU::BufferBinding{uvs_, 0, uvs_->getLength()}},
-                    {0, output_},
-                    {1, environment}};
-    // Base colour textures; the rest of the bindings a 1x1 white texture.
-    if (!blank_) {
-        uint8_t white[4] = {255, 255, 255, 255};
-        blank_ = device_->createTexture(GPU::TextureType::tt2d, GPU::PixelFormat::rgba8unorm, 1, 1, 1, 1, 1,
-                                        (GPU::TextureUsage)(uint32_t(GPU::TextureUsage::textureBinding) |
-                                                            uint32_t(GPU::TextureUsage::copyDst)));
-        if (blank_) blank_->upload(0, 4, white);
-    }
-    for (uint32_t i = 0; i < MAX_TEXTURES; ++i) {
-        const auto& texture = i < textures_.size() ? textures_[i] : blank_;
-        if (texture) desc.entries.push_back({FIRST_TEXTURE + i, texture});
-    }
-    // Reflections' G-buffer and output, or 1 x 1 placeholders.
-    if (!placeholderDepth_) {
-        placeholderDepth_ = device_->createTexture(GPU::TextureType::tt2d, GPU::PixelFormat::depth32float, 1, 1, 1, 1, 1,
-                                                   (GPU::TextureUsage)(uint32_t(GPU::TextureUsage::renderTarget) |
-                                                                       uint32_t(GPU::TextureUsage::textureBinding)));
-        placeholderReflection_ = device_->createTexture(GPU::TextureType::tt2d, GPU::PixelFormat::rgba16float, 1, 1, 1, 1, 1,
-                                                        (GPU::TextureUsage)(uint32_t(GPU::TextureUsage::storageBinding) |
-                                                                            uint32_t(GPU::TextureUsage::textureBinding)));
-        if (!placeholderDepth_ || !placeholderReflection_) return false;
-    }
-    if (probeRequest_) {
-        if (!probeRayTarget_ || probeRayTarget_->getWidth() != width || probeRayTarget_->getHeight() != height) {
-            probeRayTarget_ = device_->createTexture(GPU::TextureType::tt2d, GPU::PixelFormat::rgba16float, width, height, 1, 1, 1,
-                                                     (GPU::TextureUsage)(uint32_t(GPU::TextureUsage::storageBinding) |
-                                                                         uint32_t(GPU::TextureUsage::textureBinding) |
-                                                                         uint32_t(GPU::TextureUsage::copySrc)));
-            if (!probeRayTarget_) return false;
+    std::shared_ptr<GPU::CommandEncoder> encoder;
+    if (webPipeline_) {
+        if (!blank_) {
+            uint8_t white[4] = {255, 255, 255, 255};
+            blank_ = device_->createTexture(GPU::TextureType::tt2d, GPU::PixelFormat::rgba8unorm, 1, 1, 1, 1, 1,
+                                            (GPU::TextureUsage)(uint32_t(GPU::TextureUsage::textureBinding) |
+                                                                uint32_t(GPU::TextureUsage::copyDst)));
+            if (blank_) blank_->upload(0, 4, white);
         }
-        desc.entries.push_back({66, placeholderReflection_});
-        desc.entries.push_back({67, placeholderDepth_});
-        desc.entries.push_back({68, probeRayTarget_});
-    } else if (giRequest_) {
-        if (!giTarget_ || giTarget_->getWidth() != 2 * width || giTarget_->getHeight() != height) {
-            giTarget_ = device_->createTexture(GPU::TextureType::tt2d, GPU::PixelFormat::rgba16float, 2 * width, height, 1, 1, 1,
-                                               (GPU::TextureUsage)(uint32_t(GPU::TextureUsage::storageBinding) |
-                                                                   uint32_t(GPU::TextureUsage::textureBinding) |
-                                                                   uint32_t(GPU::TextureUsage::copySrc)));
-            if (!giTarget_) return false;
+        GPU::BindGroupDescriptor desc{};
+        desc.layout = traceLayout_;
+        desc.entries = {{0, tlas_},
+                        {1, GPU::BufferBinding{accum_, 0, accum_->getLength()}},
+                        {2, GPU::BufferBinding{uniforms, 0, sizeof(TraceUniforms)}},
+                        {3, GPU::BufferBinding{webData_, 0, webData_->getLength()}},
+                        {4, GPU::BufferBinding{normals_, 0, normals_->getLength()}},
+                        {5, GPU::BufferBinding{aux_, 0, aux_->getLength()}},
+                        {6, GPU::BufferBinding{webOut_, 0, webOut_->getLength()}},
+                        {7, environment},
+                        {8, webEnvSampler_},
+                        {9, webTexSampler_}};
+        for (uint32_t i = 0; i < MAX_WEB_TEXTURES; ++i) {
+            const auto& texture = i < textures_.size() ? textures_[i] : blank_;
+            if (texture) desc.entries.push_back({FIRST_WEB_TEXTURE + i, texture});
         }
-        desc.entries.push_back({66, reflectionGBuffer_->normalRoughness});
-        desc.entries.push_back({67, reflectionGBuffer_->depth});
-        desc.entries.push_back({68, giTarget_});
-    } else if (reflectionPass) {
-        if (!reflectionTarget_ || reflectionTarget_->getWidth() != width || reflectionTarget_->getHeight() != height) {
-            reflectionTarget_ = device_->createTexture(GPU::TextureType::tt2d, GPU::PixelFormat::rgba16float, width, height, 1, 1, 1,
-                                                       (GPU::TextureUsage)(uint32_t(GPU::TextureUsage::storageBinding) |
-                                                                           uint32_t(GPU::TextureUsage::textureBinding) |
-                                                                           uint32_t(GPU::TextureUsage::copySrc)));
-            if (!reflectionTarget_) return false;
+        auto group = device_->createBindGroup(desc);
+        if (!group) return false;
+        encoder = webEncoder;
+        encoder->clearBuffer(webOut_, 0, 16);  // the converged-pixel count
+        if (auto pass = encoder->beginComputePass()) {
+            pass->setPipeline(webPipeline_);
+            pass->setBindGroup(0, group, {}, 0, 0);
+            pass->dispatchWorkgroups((traceWidth_ + 7) / 8, (bandRows + 7) / 8, 1);
+            pass->end();
         }
-        desc.entries.push_back({66, reflectionGBuffer_->normalRoughness});
-        desc.entries.push_back({67, reflectionGBuffer_->depth});
-        desc.entries.push_back({68, reflectionTarget_});
+        encoder->copyBufferToBuffer(webOut_, 0, converged, 0, 16);
+        encoder->copyBufferToTexture(webOut_, WEB_OUT_FIRST_BYTE, webRowBytes(width_), output_, 0, 0);
     } else {
-        desc.entries.push_back({66, placeholderReflection_});
-        desc.entries.push_back({67, placeholderDepth_});
-        desc.entries.push_back({68, placeholderReflection_});
-    }
-    auto group = device_->createBindGroup(desc);
-    auto encoder = device_->createCommandEncoder();
-    if (!group || !encoder) return false;
-    if (auto pass = encoder->beginRayTracingPass()) {
-        pass->setPipeline(pipeline_);
-        pass->setBindGroup(0, group);
-        pass->traceRays(traceWidth_, reflectionPass ? traceHeight_ : bandRows, 1);
-        pass->end();
+        GPU::BindGroupDescriptor desc{};
+        desc.layout = traceLayout_;
+        desc.entries = {{0, tlas_},
+                        {1, GPU::BufferBinding{accum_, 0, accum_->getLength()}},
+                        {2, GPU::BufferBinding{uniforms, 0, sizeof(TraceUniforms)}},
+                        {3, GPU::BufferBinding{instances_, 0, instances_->getLength()}},
+                        {4, GPU::BufferBinding{materials_, 0, materials_->getLength()}},
+                        {5, GPU::BufferBinding{normals_, 0, normals_->getLength()}},
+                        {6, GPU::BufferBinding{aux_, 0, aux_->getLength()}},
+                        {7, GPU::BufferBinding{uvs_, 0, uvs_->getLength()}},
+                        {8, envSampled ? GPU::BufferBinding{envTable_, 0, envTable_->getLength()}
+                                       : GPU::BufferBinding{uvs_, 0, uvs_->getLength()}},  // unused without a table
+                        {9, portalCount > 0 ? GPU::BufferBinding{portalBuffer_, 0, portalBuffer_->getLength()}
+                                            : GPU::BufferBinding{uvs_, 0, uvs_->getLength()}},  // unused without portals
+                        {10, GPU::BufferBinding{moments_, 0, moments_->getLength()}},
+                        {11, GPU::BufferBinding{converged, 0, converged->getLength()}},
+                        {12, GPU::BufferBinding{vertexNormals_, 0, vertexNormals_->getLength()}},
+                        {13, GPU::BufferBinding{tangents_, 0, tangents_->getLength()}},
+                        {14, emissiveCount_ > 0 ? GPU::BufferBinding{emissives_, 0, emissives_->getLength()}
+                                                : GPU::BufferBinding{uvs_, 0, uvs_->getLength()}},  // unused without emitters
+                        {15, emissiveCount_ > 0 ? GPU::BufferBinding{lightTable_, 0, lightTable_->getLength()}
+                                                : GPU::BufferBinding{uvs_, 0, uvs_->getLength()}},
+                        {0, output_},
+                        {1, environment}};
+        // Base colour textures; the rest of the bindings a 1x1 white texture.
+        if (!blank_) {
+            uint8_t white[4] = {255, 255, 255, 255};
+            blank_ = device_->createTexture(GPU::TextureType::tt2d, GPU::PixelFormat::rgba8unorm, 1, 1, 1, 1, 1,
+                                            (GPU::TextureUsage)(uint32_t(GPU::TextureUsage::textureBinding) |
+                                                                uint32_t(GPU::TextureUsage::copyDst)));
+            if (blank_) blank_->upload(0, 4, white);
+        }
+        for (uint32_t i = 0; i < MAX_TEXTURES; ++i) {
+            const auto& texture = i < textures_.size() ? textures_[i] : blank_;
+            if (texture) desc.entries.push_back({FIRST_TEXTURE + i, texture});
+        }
+        // Reflections' G-buffer and output, or 1 x 1 placeholders.
+        if (!placeholderDepth_) {
+            placeholderDepth_ = device_->createTexture(GPU::TextureType::tt2d, GPU::PixelFormat::depth32float, 1, 1, 1, 1, 1,
+                                                       (GPU::TextureUsage)(uint32_t(GPU::TextureUsage::renderTarget) |
+                                                                           uint32_t(GPU::TextureUsage::textureBinding)));
+            placeholderReflection_ = device_->createTexture(GPU::TextureType::tt2d, GPU::PixelFormat::rgba16float, 1, 1, 1, 1, 1,
+                                                            (GPU::TextureUsage)(uint32_t(GPU::TextureUsage::storageBinding) |
+                                                                                uint32_t(GPU::TextureUsage::textureBinding)));
+            if (!placeholderDepth_ || !placeholderReflection_) return false;
+        }
+        if (probeRequest_) {
+            if (!probeRayTarget_ || probeRayTarget_->getWidth() != width || probeRayTarget_->getHeight() != height) {
+                probeRayTarget_ = device_->createTexture(GPU::TextureType::tt2d, GPU::PixelFormat::rgba16float, width, height, 1, 1, 1,
+                                                         (GPU::TextureUsage)(uint32_t(GPU::TextureUsage::storageBinding) |
+                                                                             uint32_t(GPU::TextureUsage::textureBinding) |
+                                                                             uint32_t(GPU::TextureUsage::copySrc)));
+                if (!probeRayTarget_) return false;
+            }
+            desc.entries.push_back({66, placeholderReflection_});
+            desc.entries.push_back({67, placeholderDepth_});
+            desc.entries.push_back({68, probeRayTarget_});
+        } else if (giRequest_) {
+            if (!giTarget_ || giTarget_->getWidth() != 2 * width || giTarget_->getHeight() != height) {
+                giTarget_ = device_->createTexture(GPU::TextureType::tt2d, GPU::PixelFormat::rgba16float, 2 * width, height, 1, 1, 1,
+                                                   (GPU::TextureUsage)(uint32_t(GPU::TextureUsage::storageBinding) |
+                                                                       uint32_t(GPU::TextureUsage::textureBinding) |
+                                                                       uint32_t(GPU::TextureUsage::copySrc)));
+                if (!giTarget_) return false;
+            }
+            desc.entries.push_back({66, reflectionGBuffer_->normalRoughness});
+            desc.entries.push_back({67, reflectionGBuffer_->depth});
+            desc.entries.push_back({68, giTarget_});
+        } else if (reflectionPass) {
+            if (!reflectionTarget_ || reflectionTarget_->getWidth() != width || reflectionTarget_->getHeight() != height) {
+                reflectionTarget_ = device_->createTexture(GPU::TextureType::tt2d, GPU::PixelFormat::rgba16float, width, height, 1, 1, 1,
+                                                           (GPU::TextureUsage)(uint32_t(GPU::TextureUsage::storageBinding) |
+                                                                               uint32_t(GPU::TextureUsage::textureBinding) |
+                                                                               uint32_t(GPU::TextureUsage::copySrc)));
+                if (!reflectionTarget_) return false;
+            }
+            desc.entries.push_back({66, reflectionGBuffer_->normalRoughness});
+            desc.entries.push_back({67, reflectionGBuffer_->depth});
+            desc.entries.push_back({68, reflectionTarget_});
+        } else {
+            desc.entries.push_back({66, placeholderReflection_});
+            desc.entries.push_back({67, placeholderDepth_});
+            desc.entries.push_back({68, placeholderReflection_});
+        }
+        auto group = device_->createBindGroup(desc);
+        encoder = device_->createCommandEncoder();
+        if (!group || !encoder) return false;
+        if (auto pass = encoder->beginRayTracingPass()) {
+            pass->setPipeline(pipeline_);
+            pass->setBindGroup(0, group);
+            pass->traceRays(traceWidth_, reflectionPass ? traceHeight_ : bandRows, 1);
+            pass->end();
+        }
     }
     // Not waited for here: the GPU traces while the caller goes on (the next
     // render() and the readers wait). Work submitted later on the same queue
@@ -1607,12 +1884,13 @@ std::string PathTracer::denoiserDeviceType() const {
 #if defined(CAMPELLO_RENDERER_DENOISER)
     if (const auto* state = static_cast<const DenoiserState*>(denoiser_.get())) return state->type;
 #endif
+    if (webDenoiseA_) return "webgpu";  // (its own filter, after a first denoise)
     return {};
 }
 
 bool PathTracer::denoiserAvailable() noexcept {
-#if defined(CAMPELLO_RENDERER_DENOISER)
-    return true;
+#if defined(CAMPELLO_RENDERER_DENOISER) || defined(__EMSCRIPTEN__)
+    return true;  // (WebGPU: its own filter, path_tracer.wgsl)
 #else
     return false;
 #endif
@@ -1737,8 +2015,94 @@ bool PathTracer::denoise() {
     if (firstDenoisedMs_ == 0.0) firstDenoisedMs_ = static_cast<double>(nowNs() - imageStartNs_) * 1e-6;
     return true;
 #else
-    return false;
+    // WebGPU: its own filter, into the output (a denoiseAsync() not
+    // collected yet is dropped, as a running one is above).
+    webDenoised_.reset();
+    if (!webDenoisePrepare_ || !output_ || samples_ == 0) return false;
+    const auto start = std::chrono::steady_clock::now();
+    waitForSample();
+    if (!webDenoise(output_)) return false;
+    device_->waitForIdle();
+    denoised_ = true;
+    denoiseMs_ = millisecondsSince(start);
+    if (firstDenoisedMs_ == 0.0) firstDenoisedMs_ = static_cast<double>(nowNs() - imageStartNs_) * 1e-6;
+    return true;
 #endif
+}
+
+bool PathTracer::webDenoise(const std::shared_ptr<GPU::Texture>& target) {
+    if (!webDenoisePrepare_ || !accum_ || !aux_ || !target) return false;
+    const uint32_t w = traceWidth_, h = traceHeight_;
+    const uint64_t bytes = uint64_t(w) * h * 16;
+    if (!webDenoiseA_ || webDenoiseA_->getLength() < bytes) {
+        webDenoiseA_ = device_->createBuffer(bytes, GPU::BufferUsage::storage);
+        webDenoiseB_ = device_->createBuffer(bytes, GPU::BufferUsage::storage);
+    }
+    const uint64_t outBytes = WEB_OUT_FIRST_BYTE + webRowBytes(width_) * height_;
+    if (!webDenoiseOut_ || webDenoiseOut_->getLength() < outBytes) {
+        webDenoiseOut_ = device_->createBuffer(outBytes, (GPU::BufferUsage)(uint32_t(GPU::BufferUsage::storage) |
+                                                                            uint32_t(GPU::BufferUsage::copySrc)));
+    }
+    if (!webDenoiseA_ || !webDenoiseB_ || !webDenoiseOut_) return false;
+    struct DenoiseParams {
+        uint32_t size[2];
+        uint32_t step;
+        uint32_t toneMapping;
+        float exposure;
+        uint32_t scale;
+        uint32_t outSize[2];
+    };
+    // Prepare, five levels (1, 2, 4, 8, 16 pixels apart), finish: each with
+    // its own parameters; the levels alternate A -> B and B -> A.
+    constexpr int LEVELS = 5;
+    std::vector<std::shared_ptr<GPU::Buffer>> params;
+    std::vector<std::shared_ptr<GPU::BindGroup>> groups;
+    const auto group = [&](uint32_t step, const std::shared_ptr<GPU::Buffer>& src, const std::shared_ptr<GPU::Buffer>& dst) {
+        DenoiseParams p{{w, h}, step, static_cast<uint32_t>(toneMapping_), exposure_, std::max<uint32_t>(width_ / std::max(w, 1u), 1),
+                        {width_, height_}};
+        auto buffer = device_->createBuffer(sizeof(p), GPU::BufferUsage::uniform, &p);
+        if (!buffer) return std::shared_ptr<GPU::BindGroup>();
+        params.push_back(buffer);
+        GPU::BindGroupDescriptor desc{};
+        desc.layout = webDenoiseLayout_;
+        desc.entries = {{40, GPU::BufferBinding{accum_, 0, uint64_t(w) * h * 16}},
+                        {41, GPU::BufferBinding{aux_, 0, aux_->getLength()}},
+                        {42, GPU::BufferBinding{buffer, 0, sizeof(p)}},
+                        {43, GPU::BufferBinding{src, 0, bytes}},
+                        {44, GPU::BufferBinding{dst, 0, bytes}},
+                        {45, GPU::BufferBinding{webDenoiseOut_, 0, webDenoiseOut_->getLength()}}};
+        auto made = device_->createBindGroup(desc);
+        if (made) groups.push_back(made);
+        return made;
+    };
+    auto encoder = device_->createCommandEncoder();
+    if (!encoder) return false;
+    auto pass = encoder->beginComputePass();
+    if (!pass) return false;
+    const uint32_t gx = (w + 7) / 8, gy = (h + 7) / 8;
+    auto prepare = group(1, webDenoiseB_, webDenoiseA_);
+    if (!prepare) return false;
+    pass->setPipeline(webDenoisePrepare_);
+    pass->setBindGroup(0, prepare, {}, 0, 0);
+    pass->dispatchWorkgroups(gx, gy, 1);
+    bool inA = true;  // where the latest result is
+    pass->setPipeline(webDenoiseAtrous_);
+    for (int level = 0; level < LEVELS; ++level) {
+        auto g = inA ? group(1u << level, webDenoiseA_, webDenoiseB_) : group(1u << level, webDenoiseB_, webDenoiseA_);
+        if (!g) return false;
+        pass->setBindGroup(0, g, {}, 0, 0);
+        pass->dispatchWorkgroups(gx, gy, 1);
+        inA = !inA;
+    }
+    auto finish = inA ? group(1, webDenoiseA_, webDenoiseB_) : group(1, webDenoiseB_, webDenoiseA_);
+    if (!finish) return false;
+    pass->setPipeline(webDenoiseFinish_);
+    pass->setBindGroup(0, finish, {}, 0, 0);
+    pass->dispatchWorkgroups(gx, gy, 1);
+    pass->end();
+    encoder->copyBufferToTexture(webDenoiseOut_, WEB_OUT_FIRST_BYTE, webRowBytes(width_), target, 0, 0);
+    device_->submit(encoder->finish());
+    return true;
 }
 
 // A denoiseAsync() in progress: its inputs (copies of the samples, made on
@@ -1762,6 +2126,7 @@ struct PathTracer::DenoiseJob {
 };
 
 bool PathTracer::denoising() const {
+    if (webDenoised_) return true;  // (WebGPU: until collected)
     return denoiseJob_ && !denoiseJob_->done.load(std::memory_order_acquire);
 }
 
@@ -1835,11 +2200,32 @@ bool PathTracer::denoiseAsync() {
     denoiseJob_ = std::move(job);
     return true;
 #else
-    return false;
+    // WebGPU: on the GPU after the samples so far (the queue keeps the
+    // order), into a new texture collectDenoised() hands out.
+    if (!webDenoisePrepare_ || !accum_ || samples_ == 0 || webDenoised_) return false;  // (one not collected yet)
+    const auto start = std::chrono::steady_clock::now();
+    auto texture = device_->createTexture(GPU::TextureType::tt2d, GPU::PixelFormat::rgba8unorm, width_, height_, 1, 1, 1,
+                                          (GPU::TextureUsage)(uint32_t(GPU::TextureUsage::textureBinding) |
+                                                              uint32_t(GPU::TextureUsage::copySrc) |
+                                                              uint32_t(GPU::TextureUsage::copyDst)));
+    if (!texture || !webDenoise(texture)) return false;
+    webDenoised_ = std::move(texture);
+    webDenoisedSamples_ = samples_;
+    webDenoisedImage_ = image_;
+    denoiseMs_ = millisecondsSince(start);
+    return true;
 #endif
 }
 
 bool PathTracer::collectDenoised() {
+    if (webDenoised_) {
+        auto texture = std::move(webDenoised_);
+        if (webDenoisedImage_ != image_ || samples_ < webDenoisedSamples_) return false;
+        denoisedOutput_ = std::move(texture);
+        denoisedSamples_ = webDenoisedSamples_;
+        if (firstDenoisedMs_ == 0.0) firstDenoisedMs_ = static_cast<double>(nowNs() - imageStartNs_) * 1e-6;
+        return true;
+    }
     if (!denoiseJob_ || !denoiseJob_->done.load(std::memory_order_acquire)) return false;
     auto job = std::move(denoiseJob_);
     job->worker.join();

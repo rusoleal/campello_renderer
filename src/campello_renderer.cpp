@@ -9142,25 +9142,35 @@ Renderer::loadEnvironmentMap(
     if (!tex) return nullptr;
 
     size_t bytesPerFace = toHalf ? faces[0]->getDataSize() / 2 : faces[0]->getDataSize();
-    size_t totalBytes = bytesPerFace * 6;
-    auto staging = device->createBuffer(totalBytes, GPU::BufferUsage::copySrc);
+    // Rows padded to 256 bytes: WebGPU's alignment for buffer to texture
+    // copies (small faces, e.g. 16 x 16 half floats, have shorter rows).
+    const uint64_t bytesPerRow = (h > 0) ? (bytesPerFace / h) : bytesPerFace;
+    const uint64_t pitch = (bytesPerRow + 255) / 256 * 256;
+    const uint64_t rows = h > 0 ? h : 1;
+    const size_t stagedPerFace = static_cast<size_t>(pitch * rows);
+    auto staging = device->createBuffer(stagedPerFace * 6, GPU::BufferUsage::copySrc);
     if (!staging) return nullptr;
 
+    std::vector<uint8_t> padded(pitch == bytesPerRow ? 0 : stagedPerFace);
     for (int i = 0; i < 6; ++i) {
+        std::vector<uint16_t> half;
+        const uint8_t* face = static_cast<const uint8_t*>(faces[i]->getData());
         if (toHalf) {
-            auto half = halfPixelsFromFloat(static_cast<const float *>(faces[i]->getData()),
-                                            faces[i]->getDataSize() / sizeof(float));
-            staging->upload(i * bytesPerFace, bytesPerFace, half.data());
-        } else {
-            staging->upload(i * bytesPerFace, bytesPerFace, const_cast<void*>(faces[i]->getData()));
+            half = halfPixelsFromFloat(static_cast<const float *>(faces[i]->getData()), faces[i]->getDataSize() / sizeof(float));
+            face = reinterpret_cast<const uint8_t*>(half.data());
         }
+        if (padded.empty()) {
+            staging->upload(i * stagedPerFace, bytesPerFace, const_cast<uint8_t*>(face));
+            continue;
+        }
+        for (uint64_t row = 0; row < rows; ++row) std::memcpy(padded.data() + row * pitch, face + row * bytesPerRow, bytesPerRow);
+        staging->upload(i * stagedPerFace, stagedPerFace, padded.data());
     }
 
-    uint64_t bytesPerRow = (h > 0) ? (bytesPerFace / h) : bytesPerFace;
     auto encoder = device->createCommandEncoder();
     if (encoder) {
         for (int i = 0; i < 6; ++i) {
-            encoder->copyBufferToTexture(staging, i * bytesPerFace, bytesPerRow, tex, 0, i);
+            encoder->copyBufferToTexture(staging, i * stagedPerFace, pitch, tex, 0, i);
         }
         encoder->generateMipmaps(tex);
         auto fence = device->createFence();
@@ -9610,11 +9620,21 @@ Renderer::createEnvironmentMap(const EnvironmentFaces &faces)
         // Upload this face to the GPU cubemap.
         auto encoder = device->createCommandEncoder();
         if (encoder) {
-            auto staging = device->createBuffer(bytesPerFace, GPU::BufferUsage::copySrc);
+            // Rows padded to 256 bytes (WebGPU's alignment for buffer to
+            // texture copies; faces under 64 texels have shorter rows).
+            const uint64_t bytesPerRow = uint64_t(fsize) * bytesPerPixel;
+            const uint64_t pitch = (bytesPerRow + 255) / 256 * 256;
+            auto staging = device->createBuffer(pitch * fsize, GPU::BufferUsage::copySrc);
             if (staging) {
-                staging->upload(0, bytesPerFace, const_cast<uint8_t *>(faces.pixels.data()) + size_t(face) * bytesPerFace);
-                uint64_t bytesPerRow = fsize * bytesPerPixel;
-                encoder->copyBufferToTexture(staging, 0, bytesPerRow, tex, 0, face);
+                const uint8_t* src = faces.pixels.data() + size_t(face) * bytesPerFace;
+                if (pitch == bytesPerRow) {
+                    staging->upload(0, bytesPerFace, const_cast<uint8_t *>(src));
+                } else {
+                    std::vector<uint8_t> padded(pitch * fsize);
+                    for (uint32_t row = 0; row < fsize; ++row) std::memcpy(padded.data() + row * pitch, src + row * bytesPerRow, bytesPerRow);
+                    staging->upload(0, padded.size(), padded.data());
+                }
+                encoder->copyBufferToTexture(staging, 0, pitch, tex, 0, face);
                 auto fence = device->createFence();
                 device->submit(encoder->finish(), fence);
                 if (fence) fence->wait();
