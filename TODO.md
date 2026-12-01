@@ -131,6 +131,16 @@ fewer for the first samples), glass passing through without spending a bounce. D
 OIDN `RT` (CPU device, `hdr`, albedo + normal from the first hit) on request. `stats()` gives
 GPU time per sample, rebuild and denoise times.
 
+WebGPU (`shaders/webgpu/path_tracer.wgsl`, campello_gpu's software ray tracing): the same
+tracer in compute shaders with inline queries, images only, and its own denoiser (an a-trous
+filter guided by albedo, normals and variance) instead of OIDN. Measured in headless Chrome on
+an Intel UHD 630: a 64 x 64 sample in about 0.55 ms; campello_bim's house at 1920 x 1080, 128
+samples, denoised, in 68 s. Next there:
+- [ ] More than 15 material textures (WebGPU's 16 sampled textures per stage): an atlas or
+      texture arrays per size, as resampled copies.
+- [ ] The G-buffer modes (reflections, indirect light, probe rays) once rt_effects runs on WebGPU.
+- [ ] A better still-image denoiser than the a-trous filter (OIDN's network in WebGPU compute).
+
 Baseline (`PathTracerMeasuresItsWork`, 64 x 64, ground plane, Intel UHD 630): about 0.35 ms GPU
 per sample, 4–8 ms rebuild, 11 ms denoise (CPU OIDN), 17 ms to the first denoised image. Larger
 scenes and sizes still to measure.
@@ -251,7 +261,8 @@ scenes and sizes still to measure.
         denoised image for stills); bokeh shapes (polygonal apertures); an autofocus helper
         (focus distance from a ray through the image centre)
 - [ ] **No-GPU-RT fallback for stills** — a CPU path tracer (Embree) running the same shading, for
-      machines where campello_gpu has no `Feature::raytracing` (Vulkan without RT, web). Time
+      machines where campello_gpu has no `Feature::raytracing` (Vulkan without RT; the web has
+      campello_gpu's software ray tracing since v0.44.0). Time
       matters less for stills than for the viewport
 
 ### Games — real-time, moving camera
