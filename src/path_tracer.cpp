@@ -594,6 +594,7 @@ bool PathTracer::rebuild(const RenderScene& scene, const Renderer& renderer, boo
     std::map<const GpuMaterial*, uint32_t> materialIndex;
     std::vector<MaterialInfo> materials;
     std::map<const GPU::Texture*, int32_t> textureIndex;
+    std::vector<const GpuMaterial*> materialDraws;  // by material index
     textures_.clear();
     std::vector<InstanceInfo> instanceInfo;
     GPU::TopLevelAccelerationStructureDescriptor tlasDesc{};
@@ -614,31 +615,10 @@ bool PathTracer::rebuild(const RenderScene& scene, const Renderer& renderer, boo
             info.normalTexture = -1;
             info.mrTexture = -1;
             info.normalScale = 1.0f;
-            // Textures, while there are bindings for them (beyond that: the
-            // base colour's average colour, no normal or roughness detail).
-            const auto bind = [&](const std::shared_ptr<GPU::Texture>& texture) {
-                if (!texture) return int32_t(-1);
-                auto [texIt, newTexture] = textureIndex.emplace(texture.get(), static_cast<int32_t>(textures_.size()));
-                if (newTexture) {
-                    if (textures_.size() < (webPipeline_ ? MAX_WEB_TEXTURES : MAX_TEXTURES)) {
-                        textures_.push_back(texture);
-                    } else {
-                        texIt->second = -1;
-                    }
-                }
-                return texIt->second;
-            };
-            info.texture = bind(draw.material->baseColorTexture);
-            const float* uniforms = renderer.materialUniforms(draw.material);
-            // (The tracer has TEXCOORD_0 only: textures on TEXCOORD_1 are left out.)
-            const uint32_t uv1 = uniforms ? static_cast<uint32_t>(uniforms[92]) : 0u;
-            if (!(uv1 & (1u << 1))) info.mrTexture = bind(draw.material->metallicRoughnessTexture);
-            if (!(uv1 & (1u << 2))) info.normalTexture = bind(draw.material->normalTexture);
+            // Textures are bound below, once every material is known.
+            materialDraws.push_back(draw.material);
             if (const float* slot = renderer.materialUniforms(draw.material)) {
                 for (int c = 0; c < 4; ++c) info.baseColor[c] = slot[c];
-                if (info.texture < 0) {
-                    for (int c = 0; c < 3; ++c) info.baseColor[c] *= average[(size_t)c];
-                }
                 for (int c = 0; c < 4; ++c) {
                     info.uvRow0[c] = slot[4 + c];
                     info.uvRow1[c] = slot[8 + c];
@@ -695,6 +675,39 @@ bool PathTracer::rebuild(const RenderScene& scene, const Renderer& renderer, boo
         }
         info.material = matIt->second;
         instanceInfo.push_back(info);
+    }
+    // Textures, while there are bindings for them (WebGPU has 15): every
+    // material's base colour first, then normal maps, then metallic-roughness,
+    // so a scene with more textures than bindings keeps its colours (beyond
+    // them: the base colour's average, no normal or roughness detail).
+    const auto bind = [&](const std::shared_ptr<GPU::Texture>& texture) {
+        if (!texture) return int32_t(-1);
+        auto [texIt, newTexture] = textureIndex.emplace(texture.get(), static_cast<int32_t>(textures_.size()));
+        if (newTexture) {
+            if (textures_.size() < (webPipeline_ ? MAX_WEB_TEXTURES : MAX_TEXTURES)) {
+                textures_.push_back(texture);
+            } else {
+                texIt->second = -1;
+            }
+        }
+        return texIt->second;
+    };
+    for (size_t i = 0; i < materials.size(); ++i) {
+        materials[i].texture = bind(materialDraws[i]->baseColorTexture);
+        if (materials[i].texture < 0) {
+            for (int c = 0; c < 3; ++c) materials[i].baseColor[c] *= materials[i].average[c];
+        }
+    }
+    // (The tracer has TEXCOORD_0 only: textures on TEXCOORD_1 are left out.)
+    const auto uv1Of = [&](size_t i) {
+        const float* uniforms = renderer.materialUniforms(materialDraws[i]);
+        return uniforms ? static_cast<uint32_t>(uniforms[92]) : 0u;
+    };
+    for (size_t i = 0; i < materials.size(); ++i) {
+        if (!(uv1Of(i) & (1u << 2))) materials[i].normalTexture = bind(materialDraws[i]->normalTexture);
+    }
+    for (size_t i = 0; i < materials.size(); ++i) {
+        if (!(uv1Of(i) & (1u << 1))) materials[i].mrTexture = bind(materialDraws[i]->metallicRoughnessTexture);
     }
     if (tlasDesc.instances.empty()) return false;
 
