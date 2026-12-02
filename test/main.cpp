@@ -6975,6 +6975,244 @@ TEST_F(OffscreenRenderTest, PathTracerSamplesBaseColourTextures) {
     renderer->setEnvironmentIntensity(1.0f);
 }
 
+// More textures than the path tracer binds (WebGPU: 15; Metal: 64): every
+// material's base colour is bound before any normal map, so the last
+// material of many with colour and normal textures still shows its colour
+// texture (bound in draw order, colour and normal alternating, it got none).
+TEST_F(OffscreenRenderTest, PathTracerBindsBaseColoursBeforeNormalMaps) {
+    if (!device) GTEST_SKIP() << "No GPU device available";
+    namespace GPU = systems::leal::campello_gpu;
+    namespace VM = systems::leal::vector_math;
+    auto sceneAsset = GLTF::loadGLTF(kGltfTriangleWithData, kNoOpLoader);
+    ASSERT_NE(sceneAsset, nullptr);
+    renderer->setAsset(sceneAsset);
+    renderer->resize(64, 64);
+    renderer->createDefaultPipelines(GPU::PixelFormat::rgba8unorm);
+    renderer->setClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    renderer->setSkyboxEnabled(false);
+    renderer->setEnvironmentIntensity(0.0f);
+    PathTracer tracer(device);
+    if (!tracer.supported()) GTEST_SKIP() << "No path tracing on this device";
+#if defined(__EMSCRIPTEN__)
+    const int materialCount = 12;  // 12 colours fit 15 bindings; 24 textures don't
+#else
+    const int materialCount = 40;  // 40 colours fit 64 bindings; 80 textures don't
+#endif
+
+    // 4x4 TGA checker (white and black 2x2 cells), and a flat normal map.
+    const auto base64 = [](const std::vector<uint8_t>& bytes) {
+        static const char* kBase64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        std::string encoded;
+        for (size_t i = 0; i < bytes.size(); i += 3) {
+            const uint32_t n = (uint32_t(bytes[i]) << 16) | (i + 1 < bytes.size() ? uint32_t(bytes[i + 1]) << 8 : 0) |
+                               (i + 2 < bytes.size() ? uint32_t(bytes[i + 2]) : 0);
+            encoded += kBase64[(n >> 18) & 63];
+            encoded += kBase64[(n >> 12) & 63];
+            encoded += i + 1 < bytes.size() ? kBase64[(n >> 6) & 63] : '=';
+            encoded += i + 2 < bytes.size() ? kBase64[n & 63] : '=';
+        }
+        return encoded;
+    };
+    std::vector<uint8_t> checker = {0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0, 4, 0, 32, 0x28};
+    for (int y = 0; y < 4; ++y) {
+        for (int x = 0; x < 4; ++x) {
+            const uint8_t v = ((x < 2) == (y < 2)) ? 255 : 0;
+            checker.insert(checker.end(), {v, v, v, 255});
+        }
+    }
+    std::vector<uint8_t> flat = {0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 32, 0x28, 255, 128, 128, 255};  // BGRA
+    const std::string json =
+        std::string(R"({"asset": {"version": "2.0"}, "extensionsUsed": ["KHR_materials_unlit"],)"
+                    R"("images": [{"uri": "data:image/x-tga;base64,)") + base64(checker) +
+        R"("}, {"uri": "data:image/x-tga;base64,)" + base64(flat) +
+        R"("}], "samplers": [{"magFilter": 9728, "minFilter": 9728}],)"
+        R"("textures": [{"source": 0, "sampler": 0}, {"source": 1, "sampler": 0}],)"
+        R"("materials": [{"pbrMetallicRoughness": {"baseColorTexture": {"index": 0}}, "normalTexture": {"index": 1},)"
+        R"("extensions": {"KHR_materials_unlit": {}}}]})";
+    std::vector<decltype(GLTF::loadGLTF(json.c_str(), kNoOpLoader))> assets;
+    std::vector<GpuMaterial*> materials;
+    for (int i = 0; i < materialCount; ++i) {
+        assets.push_back(GLTF::loadGLTF(json.c_str(), kNoOpLoader));
+        ASSERT_NE(assets.back(), nullptr);
+        materials.push_back(renderer->uploadMaterial((*assets.back()->materials)[0], *assets.back()));
+        ASSERT_NE(materials.back(), nullptr);
+        ASSERT_NE(materials.back()->normalTexture, nullptr);
+    }
+
+    std::vector<float> positions = {-0.9f, -0.9f, 0.0f, 0.9f, -0.9f, 0.0f, 0.9f, 0.9f, 0.0f, -0.9f, 0.9f, 0.0f};
+    std::vector<float> uvs = {0.0f, 0.0f, 2.0f, 0.0f, 2.0f, 2.0f, 0.0f, 2.0f};
+    std::vector<uint32_t> indices = {0, 1, 2, 0, 2, 3};
+    GpuMesh quad;
+    quad.vertexBuffers[Renderer::VERTEX_SLOT_POSITION] =
+        device->createBuffer(positions.size() * 4, GPU::BufferUsage::vertex, positions.data());
+    quad.vertexBuffers[Renderer::VERTEX_SLOT_TEXCOORD0] = device->createBuffer(uvs.size() * 4, GPU::BufferUsage::vertex, uvs.data());
+    quad.indexBuffer = device->createBuffer(indices.size() * 4, GPU::BufferUsage::index, indices.data());
+    quad.indexCount = 6;
+    quad.indexFormat = GPU::IndexFormat::uint32;
+    quad.vertexCount = 4;
+    quad.setBoundsFromPositions(positions.data(), 4);
+
+    RenderScene scene;
+    scene.camera.view = VM::Matrix4<double>::lookAt(VM::Vector3<double>(0.0, 0.0, 2.5), VM::Vector3<double>(0.0, 0.0, 0.0),
+                                                    VM::Vector3<double>(0.0, 1.0, 0.0));
+    scene.camera.projection = VM::Matrix4<double>::perspective(45.0 * 3.14159265358979323846 / 180.0, 1.0, 0.1, 100.0);
+    scene.camera.position = VM::Vector3<double>(0.0, 0.0, 2.5);
+    for (int i = 0; i < materialCount; ++i) {
+        DrawCall call;
+        call.mesh = &quad;
+        call.material = materials[(size_t)i];
+        // All but the last behind the camera: in the scene, out of view.
+        call.worldTransform = i + 1 < materialCount
+            ? VM::Matrix4<double>::translate(VM::Vector3<double>(0.0, 0.0, 10.0 + i))
+            : VM::Matrix4<double>::identity();
+        scene.opaque.push_back(call);
+    }
+    tracer.reset();
+    for (int i = 0; i < 4; ++i) EXPECT_TRUE(tracer.render(scene, *renderer, 64, 64));
+    const auto pixels = readBackPixels(tracer.output());
+    int bright = 0, dark = 0;
+    for (int y = 16; y < 48; ++y) {
+        for (int x = 16; x < 48; ++x) {
+            const uint8_t r = pixels[(size_t(y) * 64 + size_t(x)) * 4];
+            if (r > 225) ++bright;
+            if (r < 60) ++dark;
+        }
+    }
+    EXPECT_GT(bright, 100) << "the last material's white cells";
+    EXPECT_GT(dark, 100) << "and black cells (not its average grey)";
+    renderer->setEnvironmentIntensity(1.0f);
+}
+
+// Macro variation (setMaterialMacroVariation()): a uniform grey texture,
+// world-mapped at many repeats across a quad, varies in brightness and
+// warmth once it's on, the same way drawn and traced, and is uniform again
+// once it's off.
+TEST_F(OffscreenRenderTest, MacroVariationVariesWorldMappedTexturesAlikeDrawnAndTraced) {
+    if (!device) GTEST_SKIP() << "No GPU device available";
+#if defined(_WIN32)
+    GTEST_SKIP() << "DirectX: default.hlsl has macro variation, but the shipped bytecode needs a rebuild on Windows (build_directx_shaders.ps1)";
+#endif
+    namespace GPU = systems::leal::campello_gpu;
+    namespace VM = systems::leal::vector_math;
+    auto sceneAsset = GLTF::loadGLTF(kGltfTriangleWithData, kNoOpLoader);
+    ASSERT_NE(sceneAsset, nullptr);
+    renderer->setAsset(sceneAsset);
+    renderer->resize(64, 64);
+    renderer->createDefaultPipelines(GPU::PixelFormat::rgba8unorm);
+    renderer->setClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    renderer->setSkyboxEnabled(false);
+    renderer->setEnvironmentIntensity(0.0f);
+    if (!renderer->supportsVertexLayout(VertexLayout::positionOnly())) GTEST_SKIP() << "No lean pipelines on this backend";
+
+    // 2x2 TGA, uniform grey (128).
+    std::vector<uint8_t> tga = {0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 2, 0, 32, 0x28};
+    for (int i = 0; i < 4; ++i) tga.insert(tga.end(), {128, 128, 128, 255});
+    static const char* kBase64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string encoded;
+    for (size_t i = 0; i < tga.size(); i += 3) {
+        const uint32_t n = (uint32_t(tga[i]) << 16) | (i + 1 < tga.size() ? uint32_t(tga[i + 1]) << 8 : 0) |
+                           (i + 2 < tga.size() ? uint32_t(tga[i + 2]) : 0);
+        encoded += kBase64[(n >> 18) & 63];
+        encoded += kBase64[(n >> 12) & 63];
+        encoded += i + 1 < tga.size() ? kBase64[(n >> 6) & 63] : '=';
+        encoded += i + 2 < tga.size() ? kBase64[n & 63] : '=';
+    }
+    const std::string json =
+        std::string(R"({"asset": {"version": "2.0"}, "extensionsUsed": ["KHR_materials_unlit"],)"
+                    R"("images": [{"uri": "data:image/x-tga;base64,)") + encoded +
+        R"("}], "samplers": [{"magFilter": 9728, "minFilter": 9728}], "textures": [{"source": 0, "sampler": 0}],)"
+        R"("materials": [{"pbrMetallicRoughness": {"baseColorTexture": {"index": 0}},)"
+        R"("extensions": {"KHR_materials_unlit": {}}}]})";
+    auto grey = GLTF::loadGLTF(json.c_str(), kNoOpLoader);
+    ASSERT_NE(grey, nullptr);
+    GpuMaterial* material = renderer->uploadMaterial((*grey->materials)[0], *grey);
+    ASSERT_NE(material, nullptr);
+
+    std::vector<float> positions = {-0.9f, -0.9f, 0.0f, 0.9f, -0.9f, 0.0f, 0.9f, 0.9f, 0.0f, -0.9f, 0.9f, 0.0f};
+    std::vector<uint32_t> indices = {0, 1, 2, 0, 2, 3};
+    GpuMesh quad;
+    quad.vertexBuffers[Renderer::VERTEX_SLOT_POSITION] =
+        device->createBuffer(positions.size() * 4, GPU::BufferUsage::vertex, positions.data());
+    quad.indexBuffer = device->createBuffer(indices.size() * 4, GPU::BufferUsage::index, indices.data());
+    quad.indexCount = 6;
+    quad.indexFormat = GPU::IndexFormat::uint32;
+    quad.vertexCount = 4;
+    quad.layout = &VertexLayout::positionOnly();
+    quad.setBoundsFromPositions(positions.data(), 4);
+    RenderScene scene;
+    scene.camera.view = VM::Matrix4<double>::lookAt(VM::Vector3<double>(0.0, 0.0, 2.5), VM::Vector3<double>(0.0, 0.0, 0.0),
+                                                    VM::Vector3<double>(0.0, 1.0, 0.0));
+    scene.camera.projection = VM::Matrix4<double>::perspective(45.0 * 3.14159265358979323846 / 180.0, 1.0, 0.1, 100.0);
+    scene.camera.position = VM::Vector3<double>(0.0, 0.0, 2.5);
+    DrawCall call;
+    call.mesh = &quad;
+    call.material = material;
+    call.worldTransform = VM::Matrix4<double>::identity();
+    scene.opaque.push_back(call);
+
+    // The middle of the image (inside the quad): red and blue per pixel.
+    struct Channels {
+        std::vector<double> red, blue;
+        double spread() const { return *std::max_element(red.begin(), red.end()) - *std::min_element(red.begin(), red.end()); }
+        double warmth() const {
+            double most = 0.0;
+            for (size_t i = 0; i < red.size(); ++i) most = std::max(most, std::abs(red[i] - blue[i]));
+            return most;
+        }
+    };
+    const auto channels = [](const std::vector<uint8_t>& pixels) {
+        Channels out;
+        for (int y = 16; y < 48; ++y) {
+            for (int x = 16; x < 48; ++x) {
+                out.red.push_back(pixels[(size_t(y) * 64 + size_t(x)) * 4]);
+                out.blue.push_back(pixels[(size_t(y) * 64 + size_t(x)) * 4 + 2]);
+            }
+        }
+        return out;
+    };
+    const auto draw = [&]() {
+        auto tex = makeOffscreenTexture(64, 64);
+        renderer->render(scene, tex->createView(GPU::PixelFormat::rgba8unorm, 1));
+        return channels(readBackPixels(tex));
+    };
+
+    renderer->setMaterialWorldMapping(material, 0.05f);  // 36 repeats across the quad
+    const Channels plain = draw();
+    EXPECT_LE(plain.spread(), 2.0) << "without macro variation the grey is uniform";
+    renderer->setMaterialMacroVariation(material, 1.0f);
+    const Channels varied = draw();
+    EXPECT_GT(varied.spread(), 30.0) << "brightness drifts";
+    EXPECT_GT(varied.warmth(), 6.0) << "and warmth";
+
+    PathTracer tracer(device);
+    if (tracer.supported()) {
+        tracer.reset();
+        for (int i = 0; i < 4; ++i) EXPECT_TRUE(tracer.render(scene, *renderer, 64, 64));
+        const Channels traced = channels(readBackPixels(tracer.output()));
+        EXPECT_GT(traced.spread(), 30.0) << "traced too";
+        // The same pattern: drawn and traced reds correlate (tone mapping
+        // aside, which keeps their order).
+        const size_t n = traced.red.size();
+        double ma = 0.0, mb = 0.0;
+        for (size_t i = 0; i < n; ++i) {
+            ma += varied.red[i] / n;
+            mb += traced.red[i] / n;
+        }
+        double ab = 0.0, aa = 0.0, bb = 0.0;
+        for (size_t i = 0; i < n; ++i) {
+            ab += (varied.red[i] - ma) * (traced.red[i] - mb);
+            aa += (varied.red[i] - ma) * (varied.red[i] - ma);
+            bb += (traced.red[i] - mb) * (traced.red[i] - mb);
+        }
+        EXPECT_GT(ab / std::sqrt(aa * bb + 1e-9), 0.9) << "drawn and traced agree";
+    }
+
+    renderer->setMaterialMacroVariation(material, 0.0f);
+    EXPECT_LE(draw().spread(), 2.0) << "uniform again once off";
+    renderer->setMaterialWorldMapping(material, 0.0f);
+    renderer->setEnvironmentIntensity(1.0f);
+}
+
 // Sampling (PathTracer): a ground plane seen from above, lit only by an HDR
 // sky that is dim except for a small bright patch overhead, the case where
 // finding the sky by chance is noisy. Shared by the tests below.

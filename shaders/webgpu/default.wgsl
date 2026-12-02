@@ -81,6 +81,7 @@ struct MaterialUniforms {
     dispersion: f32,
     worldMapping: f32,     // world-space box mapping: world units per repeat (0: off)
     worldMappingUp: f32,   // 1: z up, 0: y up
+    macroVariation: f32,   // world mapping's macro variation strength (0: off)
     normalUvTransformRow0: vec4f,
     normalUvTransformRow1: vec4f,
     texCoord1Mask: f32,
@@ -586,6 +587,42 @@ fn evalIridescence(outsideIor: f32, eta2: f32, cosTheta1: f32, thinFilmThickness
     return max(I, vec3f(0.0));
 }
 
+// Macro variation (Renderer::setMaterialMacroVariation()): a world-mapped
+// texture breaks up its tiling over a few repeats. A second sample, rotated
+// and scaled, shows through in large patches, and brightness and warmth
+// drift, by the material's strength (0..1). The same integer hash in every
+// backend and in the path tracers, so traced and drawn images agree.
+fn macroHash(c: vec2f) -> f32 {
+    let i = vec2i(c);
+    var h = (bitcast<u32>(i.x) * 0x8da6b343u) ^ (bitcast<u32>(i.y) * 0xd8163841u);
+    h ^= h >> 15u; h *= 0x2c1b3c6du; h ^= h >> 12u; h *= 0x297a2d39u; h ^= h >> 15u;
+    return f32(h) * (1.0 / 4294967296.0);
+}
+fn macroNoise(p: vec2f) -> f32 {
+    let i = floor(p);
+    let f = p - i;
+    let u = f * f * (3.0 - 2.0 * f);
+    return mix(mix(macroHash(i), macroHash(i + vec2f(1.0, 0.0)), u.x),
+               mix(macroHash(i + vec2f(0.0, 1.0)), macroHash(i + vec2f(1.0, 1.0)), u.x), u.y);
+}
+fn macroFbm(p: vec2f) -> f32 {
+    return 0.5 * macroNoise(p) + 0.3 * macroNoise(p * 2.03 + 17.1) + 0.2 * macroNoise(p * 4.01 + 41.7);
+}
+// The second sample's coordinates: rotated (3-4-5) and 0.87 times the size.
+fn macroSecondUV(uv: vec2f) -> vec2f {
+    return vec2f(0.8 * uv.x - 0.6 * uv.y, 0.6 * uv.x + 0.8 * uv.y) * 0.87 + vec2f(0.37, 0.71);
+}
+// How much of the second sample shows (patches about two repeats across).
+fn macroBlend(uv: vec2f) -> f32 {
+    return smoothstep(0.4, 0.6, macroFbm(uv * 0.45 + 7.7));
+}
+// Brightness and warmth drifting over about three repeats.
+fn macroTint(uv: vec2f, strength: f32) -> vec3f {
+    let b = macroFbm(uv * 0.33) - 0.5;
+    let w = macroFbm(uv * 0.33 + 31.3) - 0.5;
+    return (1.0 + strength * 1.2 * b) * vec3f(1.0 + strength * 0.6 * w, 1.0, 1.0 - strength * 0.6 * w);
+}
+
 fn worldMappingFrame(P: vec3f, N: vec3f, size: f32, zUp: bool) -> array<vec3f, 3> {
     let U = select(vec3f(0.0, 1.0, 0.0), vec3f(0.0, 0.0, 1.0), zUp);
     let nu = dot(N, U);
@@ -650,7 +687,13 @@ fn fs_main(vIn: VertexOut, @builtin(front_facing) frontFacing: bool) -> @locatio
     let baseColorUV = textureUV(v.texcoord0, v.texcoord1, mat.texCoord1Mask, kUV1BaseColor,
                                 mat.uvTransformRow0, mat.uvTransformRow1);
     let uv = baseColorUV;  // the UV debug view
-    let baseColor = textureSample(baseColorTexture, baseColorSampler, baseColorUV) * mat.baseColorFactor * v.color0;
+    var baseSample = textureSample(baseColorTexture, baseColorSampler, baseColorUV);
+    if (mat.worldMapping > 0.0 && mat.macroVariation > 0.0) {
+        let second = textureSample(baseColorTexture, baseColorSampler, macroSecondUV(baseColorUV));
+        baseSample = mix(baseSample, second, macroBlend(baseColorUV));
+        baseSample = vec4f(baseSample.rgb * macroTint(baseColorUV, mat.macroVariation), baseSample.a);
+    }
+    let baseColor = baseSample * mat.baseColorFactor * v.color0;
 
     if (mat.viewMode > 0.5) {
         if (abs(mat.viewMode - VIEW_MODE_WORLD_NORMAL) < 0.5) {

@@ -174,7 +174,8 @@ struct MaterialInfo {
     float4 normalUvRow0;    // the normal texture's own KHR_texture_transform (a, b, tx, has)
     float4 normalUvRow1;
     float  alphaCutoff;     // glTF MASK: hits count where alpha >= it (0: opaque)
-    float  pad0, pad1, pad2;
+    float  macroVariation;  // the world mapping's macro variation (default.metal), 0: off
+    float  pad1, pad2;
 };
 
 constant uint MAX_TEXTURES = 64;  // base colour textures bound (path_tracer.cpp)
@@ -192,6 +193,42 @@ inline void worldMappingFrame(float3 N, bool zUp, thread float3& T, thread float
         T = cross(U, h);
         B = -U;
     }
+}
+
+// Macro variation (Renderer::setMaterialMacroVariation()): a world-mapped
+// texture breaks up its tiling over a few repeats. A second sample, rotated
+// and scaled, shows through in large patches, and brightness and warmth
+// drift, by the material's strength (0..1). The same integer hash in every
+// backend and in the path tracers, so traced and drawn images agree.
+inline float macroHash(float2 c) {
+    const int2 i = int2(c);
+    uint h = (uint(i.x) * 0x8da6b343u) ^ (uint(i.y) * 0xd8163841u);
+    h ^= h >> 15; h *= 0x2c1b3c6du; h ^= h >> 12; h *= 0x297a2d39u; h ^= h >> 15;
+    return float(h) * (1.0 / 4294967296.0);
+}
+inline float macroNoise(float2 p) {
+    const float2 i = floor(p);
+    const float2 f = p - i;
+    const float2 u = f * f * (3.0 - 2.0 * f);
+    return mix(mix(macroHash(i), macroHash(i + float2(1.0, 0.0)), u.x),
+               mix(macroHash(i + float2(0.0, 1.0)), macroHash(i + float2(1.0, 1.0)), u.x), u.y);
+}
+inline float macroFbm(float2 p) {
+    return 0.5 * macroNoise(p) + 0.3 * macroNoise(p * 2.03 + 17.1) + 0.2 * macroNoise(p * 4.01 + 41.7);
+}
+// The second sample's coordinates: rotated (3-4-5) and 0.87 times the size.
+inline float2 macroSecondUV(float2 uv) {
+    return float2(0.8 * uv.x - 0.6 * uv.y, 0.6 * uv.x + 0.8 * uv.y) * 0.87 + float2(0.37, 0.71);
+}
+// How much of the second sample shows (patches about two repeats across).
+inline float macroBlend(float2 uv) {
+    return smoothstep(0.4, 0.6, macroFbm(uv * 0.45 + 7.7));
+}
+// Brightness and warmth drifting over about three repeats.
+inline float3 macroTint(float2 uv, float strength) {
+    const float b = macroFbm(uv * 0.33) - 0.5;
+    const float w = macroFbm(uv * 0.33 + 31.3) - 0.5;
+    return (1.0 + strength * 1.2 * b) * float3(1.0 + strength * 0.6 * w, 1.0, 1.0 - strength * 0.6 * w);
 }
 
 inline float2 worldMappingUV(float3 P, float3 N, float size, bool zUp) {
@@ -1182,6 +1219,10 @@ kernel void pathTrace(instance_acceleration_structure scene      [[buffer(0)]],
                 // Meshes without texture coordinates take its average colour.
                 albedo = mapped ? mat.baseColor.rgb * textures[mat.texture].sample(texSampler, baseUV, level(0.0)).rgb
                                 : mat.baseColor.rgb * mat.average.rgb;
+                if (mat.worldMapping > 0.0 && mat.macroVariation > 0.0) {
+                    const float3 second = textures[mat.texture].sample(texSampler, macroSecondUV(baseUV), level(0.0)).rgb;
+                    albedo = mix(albedo, mat.baseColor.rgb * second, macroBlend(baseUV)) * macroTint(baseUV, mat.macroVariation);
+                }
             }
             float roughness = mat.roughness;
             float metallic = mat.metallic;

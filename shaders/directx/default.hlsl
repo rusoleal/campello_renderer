@@ -172,7 +172,7 @@ cbuffer MaterialUniforms : register(b24) {
     float dispersion;                 // 320
     float worldMapping;               // 324  world-space box mapping: world units per repeat (0: off; G-buffer only here)
     float worldMappingUp;             // 328  1: z up, 0: y up
-    float _pad14;                     // 332
+    float macroVariation;             // 332  world mapping's macro variation strength (0: off)
     float4 normalUvTransformRow0;     // 336  independent KHR_texture_transform for normalTexture
     float4 normalUvTransformRow1;     // 352
     float texCoord1Mask;              // 368
@@ -655,6 +655,42 @@ float2 textureUV(float2 uv0, float2 uv1, float packedMask, uint bit, float4 row0
 // ---------------------------------------------------------------------------
 // Fragment (pixel) stage — main
 // ---------------------------------------------------------------------------
+// Macro variation (Renderer::setMaterialMacroVariation()): a world-mapped
+// texture breaks up its tiling over a few repeats. A second sample, rotated
+// and scaled, shows through in large patches, and brightness and warmth
+// drift, by the material's strength (0..1). The same integer hash in every
+// backend and in the path tracers, so traced and drawn images agree.
+float macroHash(float2 c) {
+    int2 i = int2(c);
+    uint h = (uint(i.x) * 0x8da6b343u) ^ (uint(i.y) * 0xd8163841u);
+    h ^= h >> 15; h *= 0x2c1b3c6du; h ^= h >> 12; h *= 0x297a2d39u; h ^= h >> 15;
+    return float(h) * (1.0 / 4294967296.0);
+}
+float macroNoise(float2 p) {
+    float2 i = floor(p);
+    float2 f = p - i;
+    float2 u = f * f * (3.0 - 2.0 * f);
+    return lerp(lerp(macroHash(i), macroHash(i + float2(1.0, 0.0)), u.x),
+                lerp(macroHash(i + float2(0.0, 1.0)), macroHash(i + float2(1.0, 1.0)), u.x), u.y);
+}
+float macroFbm(float2 p) {
+    return 0.5 * macroNoise(p) + 0.3 * macroNoise(p * 2.03 + 17.1) + 0.2 * macroNoise(p * 4.01 + 41.7);
+}
+// The second sample's coordinates: rotated (3-4-5) and 0.87 times the size.
+float2 macroSecondUV(float2 uv) {
+    return float2(0.8 * uv.x - 0.6 * uv.y, 0.6 * uv.x + 0.8 * uv.y) * 0.87 + float2(0.37, 0.71);
+}
+// How much of the second sample shows (patches about two repeats across).
+float macroBlend(float2 uv) {
+    return smoothstep(0.4, 0.6, macroFbm(uv * 0.45 + 7.7));
+}
+// Brightness and warmth drifting over about three repeats.
+float3 macroTint(float2 uv, float strength) {
+    float b = macroFbm(uv * 0.33) - 0.5;
+    float w = macroFbm(uv * 0.33 + 31.3) - 0.5;
+    return (1.0 + strength * 1.2 * b) * float3(1.0 + strength * 0.6 * w, 1.0, 1.0 - strength * 0.6 * w);
+}
+
 // World-space box mapping (MaterialUniforms::worldMapping, default.frag):
 // texture coordinates from the world position on the plane facing the
 // normal's dominant direction, with that plane's tangent frame.
@@ -698,8 +734,13 @@ float4 pixelMain(PixelIn input, bool isFrontFace : SV_IsFrontFace) : SV_Target {
     float2 baseColorUV = (uvTransformRow0.w > 0.5)
         ? uv0 : selectUV(uv0, input.uv1, texCoord1Mask, kUV1BaseColor);
 
-    float4 baseColor = baseColorTexture.Sample(baseColorSampler, baseColorUV)
-                      * baseColorFactor * input.color0;
+    float4 baseSample = baseColorTexture.Sample(baseColorSampler, baseColorUV);
+    if (worldMapping > 0.0 && macroVariation > 0.0) {
+        float4 second = baseColorTexture.Sample(baseColorSampler, macroSecondUV(baseColorUV));
+        baseSample = lerp(baseSample, second, macroBlend(baseColorUV));
+        baseSample.rgb *= macroTint(baseColorUV, macroVariation);
+    }
+    float4 baseColor = baseSample * baseColorFactor * input.color0;
 
     float transmission = transmissionFactor;
     if (hasTransmissionTexture > 0.5) {
@@ -2153,7 +2194,13 @@ GBufferOut gbufferPixel(GBufferPixelIn input, bool isFrontFace : SV_IsFrontFace)
     float2 uv0 = texcoord0;
     if (uvTransformRow0.w > 0.5) uv0 = applyUvTransform(texcoord0, uvTransformRow0, uvTransformRow1);
     float2 baseColorUV = (uvTransformRow0.w > 0.5) ? uv0 : selectUV(uv0, input.uv1, texCoord1Mask, kUV1BaseColor);
-    float4 baseColor = baseColorTexture.Sample(baseColorSampler, baseColorUV) * baseColorFactor * input.color0;
+    float4 baseSample = baseColorTexture.Sample(baseColorSampler, baseColorUV);
+    if (worldMapping > 0.0 && macroVariation > 0.0) {
+        float4 second = baseColorTexture.Sample(baseColorSampler, macroSecondUV(baseColorUV));
+        baseSample = lerp(baseSample, second, macroBlend(baseColorUV));
+        baseSample.rgb *= macroTint(baseColorUV, macroVariation);
+    }
+    float4 baseColor = baseSample * baseColorFactor * input.color0;
     float2 mrUV = textureUV(texcoord0, input.uv1, texCoord1Mask, kUV1MetallicRoughness,
                             metallicRoughnessUvTransformRow0, metallicRoughnessUvTransformRow1);
     float4 mr = metallicRoughnessTexture.Sample(metallicRoughnessSampler, mrUV);

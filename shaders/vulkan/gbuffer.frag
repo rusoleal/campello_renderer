@@ -69,7 +69,7 @@ layout(std140, set = 0, binding = 24) uniform MaterialUniforms {
     float dispersion;                // 320
     float worldMapping;              // 324  world-space box mapping: world units per repeat (0: off)
     float worldMappingUp;            // 328  1: z up, 0: y up
-    float _pad14;                    // 332
+    float macroVariation;            // 332  world mapping's macro variation strength (0: off)
     vec4  normalUvTransformRow0;     // 336  independent KHR_texture_transform for normalTexture
     vec4  normalUvTransformRow1;     // 352
     float texCoord1Mask;             // 368
@@ -155,6 +155,42 @@ vec2 textureUV(vec2 uv0, vec2 uv1, float packedMask, uint bit, vec4 row0, vec4 r
     return row0.w > 0.5 ? applyUvTransform(uv, row0, row1) : uv;
 }
 
+// Macro variation (Renderer::setMaterialMacroVariation()): a world-mapped
+// texture breaks up its tiling over a few repeats. A second sample, rotated
+// and scaled, shows through in large patches, and brightness and warmth
+// drift, by the material's strength (0..1). The same integer hash in every
+// backend and in the path tracers, so traced and drawn images agree.
+float macroHash(vec2 c) {
+    ivec2 i = ivec2(c);
+    uint h = (uint(i.x) * 0x8da6b343u) ^ (uint(i.y) * 0xd8163841u);
+    h ^= h >> 15; h *= 0x2c1b3c6du; h ^= h >> 12; h *= 0x297a2d39u; h ^= h >> 15;
+    return float(h) * (1.0 / 4294967296.0);
+}
+float macroNoise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = p - i;
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    return mix(mix(macroHash(i), macroHash(i + vec2(1.0, 0.0)), u.x),
+               mix(macroHash(i + vec2(0.0, 1.0)), macroHash(i + vec2(1.0, 1.0)), u.x), u.y);
+}
+float macroFbm(vec2 p) {
+    return 0.5 * macroNoise(p) + 0.3 * macroNoise(p * 2.03 + 17.1) + 0.2 * macroNoise(p * 4.01 + 41.7);
+}
+// The second sample's coordinates: rotated (3-4-5) and 0.87 times the size.
+vec2 macroSecondUV(vec2 uv) {
+    return vec2(0.8 * uv.x - 0.6 * uv.y, 0.6 * uv.x + 0.8 * uv.y) * 0.87 + vec2(0.37, 0.71);
+}
+// How much of the second sample shows (patches about two repeats across).
+float macroBlend(vec2 uv) {
+    return smoothstep(0.4, 0.6, macroFbm(uv * 0.45 + 7.7));
+}
+// Brightness and warmth drifting over about three repeats.
+vec3 macroTint(vec2 uv, float strength) {
+    float b = macroFbm(uv * 0.33) - 0.5;
+    float w = macroFbm(uv * 0.33 + 31.3) - 0.5;
+    return (1.0 + strength * 1.2 * b) * vec3(1.0 + strength * 0.6 * w, 1.0, 1.0 - strength * 0.6 * w);
+}
+
 void worldMappingFrame(vec3 P, vec3 N, float size, bool zUp, out vec2 uv, out vec3 T, out vec3 B) {
     vec3 U = zUp ? vec3(0.0, 0.0, 1.0) : vec3(0.0, 1.0, 0.0);
     float nu = dot(N, U);
@@ -196,7 +232,13 @@ void main() {
     vec2 uv0 = texcoord0;
     if (mat.uvTransformRow0.w > 0.5) uv0 = applyUvTransform(texcoord0, mat.uvTransformRow0, mat.uvTransformRow1);
     vec2 baseColorUV = (mat.uvTransformRow0.w > 0.5) ? uv0 : selectUV(uv0, fragTexcoord1, mat.texCoord1Mask, kUV1BaseColor);
-    vec4 baseColor = texture(sampler2D(baseColorTexture, baseColorSampler), baseColorUV) * mat.baseColorFactor * fragColor0;
+    vec4 baseSample = texture(sampler2D(baseColorTexture, baseColorSampler), baseColorUV);
+    if (mat.worldMapping > 0.0 && mat.macroVariation > 0.0) {
+        vec4 second = texture(sampler2D(baseColorTexture, baseColorSampler), macroSecondUV(baseColorUV));
+        baseSample = mix(baseSample, second, macroBlend(baseColorUV));
+        baseSample.rgb *= macroTint(baseColorUV, mat.macroVariation);
+    }
+    vec4 baseColor = baseSample * mat.baseColorFactor * fragColor0;
     if (mat.alphaMode > 0.5 && mat.alphaMode < 1.5 && baseColor.a < mat.alphaCutoff) discard;
 
     float metallic = 0.0;
