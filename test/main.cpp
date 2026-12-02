@@ -7861,6 +7861,68 @@ TEST_F(OffscreenRenderTest, PathTracerDenoisesOnAWorkerThread) {
     EXPECT_FALSE(tracer.denoising());
 }
 
+// A preview's denoised image (setPreviewResolution()) is picked up even
+// once the image went on at full resolution: a viewer shows it until a
+// full one is denoised. Another view still drops it.
+TEST_F(OffscreenRenderTest, PathTracerKeepsTheDenoisedPreviewAfterIt) {
+    if (!device) GTEST_SKIP() << "No GPU device available";
+    if (!PathTracer::denoiserAvailable()) GTEST_SKIP() << "Built without the denoiser";
+    namespace GPU = systems::leal::campello_gpu;
+    namespace VM = systems::leal::vector_math;
+    auto sceneAsset = GLTF::loadGLTF(kGltfTriangleWithData, kNoOpLoader);
+    auto asset = GLTF::loadGLTF(kGltfLineMaterials, kNoOpLoader);
+    ASSERT_NE(sceneAsset, nullptr);
+    ASSERT_NE(asset, nullptr);
+    renderer->setAsset(sceneAsset);
+    renderer->resize(64, 64);
+    renderer->createDefaultPipelines(GPU::PixelFormat::rgba8unorm);
+    PathTracer tracer(device);
+    if (!tracer.supported()) GTEST_SKIP() << "No path tracing on this device";
+    GpuMaterial* red = renderer->uploadMaterial((*asset->materials)[1], *asset);
+    ASSERT_NE(red, nullptr);
+    auto sky = makeSkyPatchScene(device, *renderer, red);
+    const auto collect = [&] {
+        for (int i = 0; i < 2000; ++i) {
+            if (tracer.collectDenoised()) return true;
+            if (!tracer.denoising()) return tracer.collectDenoised();
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        return false;
+    };
+
+    tracer.setPreviewResolution(2, 2);
+    for (int i = 0; i < 2; ++i) ASSERT_TRUE(tracer.render(sky.scene, *renderer, 64, 64));
+    ASSERT_TRUE(tracer.previewing());
+    ASSERT_TRUE(tracer.denoiseAsync());
+    // The preview ends: the image starts again at full resolution.
+    ASSERT_TRUE(tracer.render(sky.scene, *renderer, 64, 64));
+    ASSERT_FALSE(tracer.previewing());
+    ASSERT_LT(tracer.sampleCount(), 2u);
+    ASSERT_TRUE(collect()) << "the same image's preview";
+    EXPECT_TRUE(tracer.denoisedPreview());
+    EXPECT_EQ(tracer.denoisedSamples(), 2u);
+    ASSERT_NE(tracer.denoisedOutput(), nullptr);
+    EXPECT_EQ(tracer.denoisedOutput()->getWidth(), 64u) << "scaled up to the image's size";
+
+    // A full-resolution one replaces it.
+    for (int i = 0; i < 2; ++i) ASSERT_TRUE(tracer.render(sky.scene, *renderer, 64, 64));
+    ASSERT_TRUE(tracer.denoiseAsync());
+    ASSERT_TRUE(collect());
+    EXPECT_FALSE(tracer.denoisedPreview());
+
+    // Another view's preview: dropped once the view changes.
+    sky.scene.camera.view = VM::Matrix4<double>::lookAt(VM::Vector3<double>(0.0, 1.0, 1.5), VM::Vector3<double>(0.0, 0.0, 0.0),
+                                                        VM::Vector3<double>(0.0, 1.0, 0.0));
+    sky.scene.camera.position = VM::Vector3<double>(0.0, 1.0, 1.5);
+    ASSERT_TRUE(tracer.render(sky.scene, *renderer, 64, 64));
+    ASSERT_TRUE(tracer.previewing());
+    ASSERT_TRUE(tracer.denoiseAsync());
+    sky.scene.camera.view = VM::Matrix4<double>::lookAt(VM::Vector3<double>(1.0, 1.0, 1.5), VM::Vector3<double>(0.0, 0.0, 0.0),
+                                                        VM::Vector3<double>(0.0, 1.0, 0.0));
+    ASSERT_TRUE(tracer.render(sky.scene, *renderer, 64, 64));
+    EXPECT_FALSE(collect()) << "another view since";
+}
+
 // Rebuilds by what changed: moving an instance rebuilds the instances only
 // (the same image as a tracer building everything afresh); a light starts
 // the image again without a rebuild; exposure keeps the samples.

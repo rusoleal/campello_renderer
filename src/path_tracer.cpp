@@ -1305,6 +1305,7 @@ bool PathTracer::render(const RenderScene& sceneIn, const Renderer& renderer, ui
     } else if (!reflectionPass && previewActive_ && samples_ >= previewSamples_) {
         previewActive_ = false;
         restart();
+        previewEnded_ = true;  // (the same image: its denoised preview still counts)
     }
     const uint32_t divisor = previewActive_ && !reflectionPass ? previewDivisor_ : 1;
     traceWidth_ = (width + divisor - 1) / divisor;
@@ -2131,6 +2132,7 @@ struct PathTracer::DenoiseJob {
     DenoiserDevice device = DenoiserDevice::automatic;  // the setting it was made for
     uint64_t image = 0;                       // the image and samples it denoises
     uint32_t samples = 0;
+    bool preview = false;                     // of the image's preview (reduced resolution)
     uint32_t traceWidth = 0, traceHeight = 0, width = 0, height = 0;
     float exposure = 0.0f;
     std::vector<uint8_t> rgba;  // the result, width x height
@@ -2173,6 +2175,7 @@ bool PathTracer::denoiseAsync() {
     job->device = denoiserDevice_;
     job->image = image_;
     job->samples = samples_;
+    job->preview = previewActive_;
     job->traceWidth = traceWidth_;
     job->traceHeight = traceHeight_;
     job->width = width_;
@@ -2227,6 +2230,7 @@ bool PathTracer::denoiseAsync() {
     webDenoised_ = std::move(texture);
     webDenoisedSamples_ = samples_;
     webDenoisedImage_ = image_;
+    webDenoisedPreview_ = previewActive_;
     denoiseMs_ = millisecondsSince(start);
     return true;
 #endif
@@ -2235,9 +2239,11 @@ bool PathTracer::denoiseAsync() {
 bool PathTracer::collectDenoised() {
     if (webDenoised_) {
         auto texture = std::move(webDenoised_);
-        if (webDenoisedImage_ != image_ || samples_ < webDenoisedSamples_) return false;
+        if (webDenoisedImage_ != image_ ||
+            (samples_ < webDenoisedSamples_ && !(webDenoisedPreview_ && previewEnded_))) return false;
         denoisedOutput_ = std::move(texture);
         denoisedSamples_ = webDenoisedSamples_;
+        denoisedPreview_ = webDenoisedPreview_;
         if (firstDenoisedMs_ == 0.0) firstDenoisedMs_ = static_cast<double>(nowNs() - imageStartNs_) * 1e-6;
         return true;
     }
@@ -2248,8 +2254,10 @@ bool PathTracer::collectDenoised() {
     // made afresh), unless the device setting changed meanwhile.
     if (job->device == denoiserDevice_) denoiser_ = job->state;
     if (!job->ok) return false;
-    // Another image since (restart(): view, size, settings; samples_ back to 0).
-    if (job->image != image_ || samples_ < job->samples) return false;
+    // Another image since (restart(): view, size, settings; samples_ back
+    // to 0), except the same image going on at full resolution after its
+    // preview.
+    if (job->image != image_ || (samples_ < job->samples && !(job->preview && previewEnded_))) return false;
     // A new texture (CPU-written, so its upload doesn't wait for the GPU),
     // not one a frame may still be copying from.
     auto texture = device_->createTexture(GPU::TextureType::tt2d, GPU::PixelFormat::rgba8unorm, job->width, job->height, 1, 1, 1,
@@ -2259,6 +2267,7 @@ bool PathTracer::collectDenoised() {
     if (!texture || !texture->upload(0, job->rgba.size(), job->rgba.data())) return false;
     denoisedOutput_ = std::move(texture);
     denoisedSamples_ = job->samples;
+    denoisedPreview_ = job->preview;
     denoiseMs_ = job->ms;
     if (firstDenoisedMs_ == 0.0) firstDenoisedMs_ = static_cast<double>(nowNs() - imageStartNs_) * 1e-6;
     return true;
