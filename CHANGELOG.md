@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Changed
+- **Path tracing on Metal is about twice as fast where ray tracing runs in software (Intel Macs) when no material is alpha-masked.** Every ray went through an intersection query whose candidate loop alpha tests hits; Metal runs that loop much slower than its plain intersector. A scene without alpha-masked materials (all its instances opaque) now uses the plain intersector, with the same hits. On an Intel UHD 630, a sample of 400 boxes at 512 x 512 takes 38 ms instead of 77. Merging the boxes into one instance changed nothing (76 ms). A scene with alpha-masked materials still alpha tests every hit. The raster's ray-traced effects (`rt_effects.metal`) still use the query loop.
+
+### Fixed
+- **A denoised preview is no longer dropped when the image goes on at full resolution** (`setPreviewResolution()` with `denoiseAsync()`). The preview's end starts the samples again at full resolution, and `collectDenoised()` took that for another image: an interactive viewer never got the preview's denoised image, the point of the preview. It's the same image, so its denoised preview is now picked up (another view, size or setting still drops it); `denoisedPreview()` tells it's the preview's, scaled up to the image's size. WebGPU's denoiser alike. Test: `OffscreenRenderTest.PathTracerKeepsTheDenoisedPreviewAfterIt`.
+
 ## [0.45.0] - 2026-12-02
 
 ### Added

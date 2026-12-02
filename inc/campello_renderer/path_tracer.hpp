@@ -166,6 +166,13 @@ public:
     [[nodiscard]] uint32_t denoisedSamples() const noexcept {
         return denoisedSamples_;
     }
+    /// Whether denoisedOutput() is of the preview at reduced resolution
+    /// (setPreviewResolution(); scaled up to the image's size). Picked up
+    /// even once the image goes on at full resolution: it's the same
+    /// image, so a viewer can show it until a full one is denoised.
+    [[nodiscard]] bool denoisedPreview() const noexcept {
+        return denoisedPreview_;
+    }
 
     enum class DenoiserDevice {
         automatic,  ///< a GPU device of Open Image Denoise where it has one (Metal on Apple
@@ -480,6 +487,7 @@ private:
     void restart() noexcept {
         samples_ = 0;
         bandRow_ = 0;
+        previewEnded_ = false;
     }
     // The accumulated image at the traced size (traceWidth_ x traceHeight_).
     bool readTraced(std::vector<float>& rgb, std::vector<float>* albedo, std::vector<float>* normal) const;
@@ -585,6 +593,7 @@ private:
     std::shared_ptr<systems::leal::campello_gpu::Buffer> snapshotAux_;
     std::shared_ptr<systems::leal::campello_gpu::Texture> denoisedOutput_;
     uint32_t denoisedSamples_ = 0;
+    bool denoisedPreview_ = false;
     // Skinned draws posed for tracing (rt_effects.hpp), and a counter that
     // makes each frame with posed draws new geometry.
     std::unique_ptr<SkinnedMeshes> skinned_;
@@ -621,7 +630,7 @@ private:
     std::shared_ptr<systems::leal::campello_gpu::Buffer> webOut_;
     uint64_t webDataKey_ = 0;      // the buffers webData_ was gathered from
     uint32_t webOffsets_[8] = {};  // TraceUniforms::webOffsets, webOffsets2
-    bool webMasked_ = false;       // some materials alpha-masked (alpha tested hits)
+    bool masked_ = false;          // some materials alpha-masked (alpha tested hits)
     // Gathers webData_ from instances_, materials_ and the light tables when
     // one of them changed (encoded into `encoder`).
     bool gatherWebData(const std::shared_ptr<systems::leal::campello_gpu::CommandEncoder>& encoder, bool envSampled,
@@ -640,6 +649,10 @@ private:
     std::shared_ptr<systems::leal::campello_gpu::Texture> webDenoised_;  // denoiseAsync()'s, not collected yet
     uint32_t webDenoisedSamples_ = 0;
     uint64_t webDenoisedImage_ = 0;
+    bool webDenoisedPreview_ = false;
+    // The image's preview (setPreviewResolution()) is over and it goes on
+    // at full resolution: a denoised preview still counts (collectDenoised()).
+    bool previewEnded_ = false;
     std::shared_ptr<systems::leal::campello_gpu::Buffer> envTable_;
     std::vector<Portal> portals_;
     std::shared_ptr<systems::leal::campello_gpu::Buffer> portalBuffer_;  // as path_tracer.metal's Portal
