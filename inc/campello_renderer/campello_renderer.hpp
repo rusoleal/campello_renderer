@@ -356,6 +356,8 @@ namespace systems::leal::campello_renderer {
         // setMaterialWorldMapping(): world units per repeat, by uniform slot
         // (applied whenever the slot is written).
         std::map<uint32_t, float> materialWorldMappings;
+        // setMaterialMacroVariation(): strength by uniform slot (as above).
+        std::map<uint32_t, float> materialMacroVariations;
         // Vulkan/WebGPU bind groups that hold materialUniformBuffer (binding
         // 24), by owner ("default", "scene:<m>", "slot:<n>"): rebuilt when the
         // buffer grows (rebindMaterialBuffer()).
@@ -1877,6 +1879,16 @@ namespace systems::leal::campello_renderer {
         /// textures run on across separate meshes. The up axis is the
         /// environment's (setEnvironmentUpAxis()). 0 turns it off.
         void setMaterialWorldMapping(GpuMaterial* material, float repeatSize);
+
+        /// Macro variation for `material`'s world-mapped base colour texture
+        /// (setMaterialWorldMapping()), so its tiling doesn't show over large
+        /// areas (lawns, paving, earth seen from above): a second sample of
+        /// the texture, rotated and scaled, shows through in patches about
+        /// two repeats across, and brightness and warmth drift over about
+        /// three, by `strength` (0..1; 0 turns it off). Base colour only:
+        /// normal and other textures keep the plain mapping. The path tracer
+        /// applies the same variation. Without world mapping it does nothing.
+        void setMaterialMacroVariation(GpuMaterial* material, float strength);
 
         /// Makes `material` a shadow catcher, as for a ground under a model
         /// seen against a photographed background: it draws only the sun's

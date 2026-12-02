@@ -385,7 +385,7 @@ static void buildSlotRaw(float bc[4], float r0[4], float r1[4],
 
     out[81] = 0.f;                       // 324 - implicit pad to 16-byte align
     out[82] = 0.f;                       // 328 - implicit pad
-    out[83] = 0.f;                       // 332 - implicit pad
+    out[83] = 0.f;                       // 332 - macroVariation (setMaterialMacroVariation())
 
     // normalUvTransformRow0/Row1: independent KHR_texture_transform for
     // normalTexture, since it commonly uses a different UV tiling than
@@ -10314,6 +10314,11 @@ void Renderer::writeMaterialUniform(uint64_t offset, const float* slotIn) {
         slot[81] = it->second;
         slot[82] = environmentUpAxis == UpAxis::z ? 1.0f : 0.0f;
     }
+    // Macro variation (float 83, the padding after them), likewise.
+    if (const auto it = materialMacroVariations.find((uint32_t)(offset / kMaterialUniformStride));
+        it != materialMacroVariations.end()) {
+        slot[83] = it->second;
+    }
     // A shadow catcher (setMaterialShadowCatcher()): unlit mode 2, also
     // re-applied whenever the slot is (re)written.
     if (const auto it = materialShadowCatchers.find((uint32_t)(offset / kMaterialUniformStride));
@@ -10553,6 +10558,23 @@ void Renderer::setMaterialWorldMapping(GpuMaterial* material, float repeatSize) 
     std::memcpy(slot, materialUniformShadow.data() + offset, size);
     slot[81] = 0.0f;  // set again by writeMaterialUniform() when on
     slot[82] = 0.0f;
+    writeMaterialUniform(offset, slot);
+}
+
+void Renderer::setMaterialMacroVariation(GpuMaterial* material, float strength) {
+    if (!material) return;
+    strength = std::clamp(strength, 0.0f, 1.0f);
+    if (strength > 0.0f) {
+        materialMacroVariations[material->uniformSlot] = strength;
+    } else {
+        materialMacroVariations.erase(material->uniformSlot);
+    }
+    const uint64_t offset = (uint64_t)material->uniformSlot * kMaterialUniformStride;
+    constexpr uint64_t size = kMaterialSlotFloats * sizeof(float);
+    if (materialUniformShadow.size() < offset + size) return;
+    float slot[kMaterialSlotFloats];
+    std::memcpy(slot, materialUniformShadow.data() + offset, size);
+    slot[83] = 0.0f;  // set again by writeMaterialUniform() when on
     writeMaterialUniform(offset, slot);
 }
 

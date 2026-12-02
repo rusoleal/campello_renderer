@@ -200,7 +200,8 @@ struct MaterialInfo {
     float normalUvRow0[4];
     float normalUvRow1[4];
     float alphaCutoff;  // glTF MASK: hits count where alpha >= it (0: opaque)
-    float pad[3];
+    float macroVariation;  // the world mapping's (setMaterialMacroVariation()), 0: off
+    float pad[2];
 };
 static_assert(sizeof(MaterialInfo) == 176, "MaterialInfo must match path_tracer.metal");
 
@@ -649,6 +650,7 @@ bool PathTracer::rebuild(const RenderScene& scene, const Renderer& renderer, boo
                 }
                 info.worldMapping = slot[81];
                 info.worldMappingUp = slot[82];
+                info.macroVariation = slot[81] > 0.0f ? slot[83] : 0.0f;
                 info.metallic = slot[12];
                 info.roughness = slot[13];
                 info.unlit = slot[17];

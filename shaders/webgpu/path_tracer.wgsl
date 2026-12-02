@@ -103,7 +103,7 @@ struct MaterialInfo {
     normalUvRow0: vec4f,
     normalUvRow1: vec4f,
     alphaCutoff: f32,
-    pad0: f32,
+    macroVariation: f32,  // the world mapping's macro variation (default.wgsl), 0: off
     pad1: f32,
     pad2: f32,
 }
@@ -142,7 +142,7 @@ fn materialAt(i: u32) -> MaterialInfo {
     let d = sceneData[b + 7u];
     return MaterialInfo(sceneData[b], sceneData[b + 1u], a.x, a.y, a.z, a.w, c.x, c.y, c.z, bitcast<i32>(c.w),
                         sceneData[b + 4u], sceneData[b + 5u], sceneData[b + 6u], bitcast<i32>(d.x), bitcast<i32>(d.y),
-                        d.z, d.w, sceneData[b + 8u], sceneData[b + 9u], sceneData[b + 10u].x, 0.0, 0.0, 0.0);
+                        d.z, d.w, sceneData[b + 8u], sceneData[b + 9u], sceneData[b + 10u].x, sceneData[b + 10u].y, 0.0, 0.0);
 }
 
 // A (cdf, pdf) pair of a table stored two per vec4 from vec4 `base`.
@@ -157,6 +157,42 @@ fn sampleTexture(index: i32, uv: vec2f) -> vec4f {
 //@TEXTURE_CASES@
         default: { return vec4f(1.0); }
     }
+}
+
+// Macro variation (Renderer::setMaterialMacroVariation()): a world-mapped
+// texture breaks up its tiling over a few repeats. A second sample, rotated
+// and scaled, shows through in large patches, and brightness and warmth
+// drift, by the material's strength (0..1). The same integer hash in every
+// backend and in the path tracers, so traced and drawn images agree.
+fn macroHash(c: vec2f) -> f32 {
+    let i = vec2i(c);
+    var h = (bitcast<u32>(i.x) * 0x8da6b343u) ^ (bitcast<u32>(i.y) * 0xd8163841u);
+    h ^= h >> 15u; h *= 0x2c1b3c6du; h ^= h >> 12u; h *= 0x297a2d39u; h ^= h >> 15u;
+    return f32(h) * (1.0 / 4294967296.0);
+}
+fn macroNoise(p: vec2f) -> f32 {
+    let i = floor(p);
+    let f = p - i;
+    let u = f * f * (3.0 - 2.0 * f);
+    return mix(mix(macroHash(i), macroHash(i + vec2f(1.0, 0.0)), u.x),
+               mix(macroHash(i + vec2f(0.0, 1.0)), macroHash(i + vec2f(1.0, 1.0)), u.x), u.y);
+}
+fn macroFbm(p: vec2f) -> f32 {
+    return 0.5 * macroNoise(p) + 0.3 * macroNoise(p * 2.03 + 17.1) + 0.2 * macroNoise(p * 4.01 + 41.7);
+}
+// The second sample's coordinates: rotated (3-4-5) and 0.87 times the size.
+fn macroSecondUV(uv: vec2f) -> vec2f {
+    return vec2f(0.8 * uv.x - 0.6 * uv.y, 0.6 * uv.x + 0.8 * uv.y) * 0.87 + vec2f(0.37, 0.71);
+}
+// How much of the second sample shows (patches about two repeats across).
+fn macroBlend(uv: vec2f) -> f32 {
+    return smoothstep(0.4, 0.6, macroFbm(uv * 0.45 + 7.7));
+}
+// Brightness and warmth drifting over about three repeats.
+fn macroTint(uv: vec2f, strength: f32) -> vec3f {
+    let b = macroFbm(uv * 0.33) - 0.5;
+    let w = macroFbm(uv * 0.33 + 31.3) - 0.5;
+    return (1.0 + strength * 1.2 * b) * vec3f(1.0 + strength * 0.6 * w, 1.0, 1.0 - strength * 0.6 * w);
 }
 
 // As worldMappingFrame() in default.wgsl (the raster renderer's box mapping).
@@ -923,6 +959,10 @@ fn pathTrace(@builtin(global_invocation_id) gridPosition: vec3u) {
             var albedo = mat.baseColor.rgb;
             if (mat.texture >= 0) {
                 albedo = select(mat.baseColor.rgb * mat.average.rgb, mat.baseColor.rgb * sampleTexture(mat.texture, baseUV).rgb, mapped);
+                if (mat.worldMapping > 0.0 && mat.macroVariation > 0.0) {
+                    let second = sampleTexture(mat.texture, macroSecondUV(baseUV)).rgb;
+                    albedo = mix(albedo, mat.baseColor.rgb * second, macroBlend(baseUV)) * macroTint(baseUV, mat.macroVariation);
+                }
             }
             var roughness = mat.roughness;
             var metallic = mat.metallic;

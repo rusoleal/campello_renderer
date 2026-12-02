@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Added
+- **Macro variation for world-mapped textures** (`Renderer::setMaterialMacroVariation(material, strength)`). Large areas of a tiled texture (lawns, paving, earth seen from above) show their repeat as a grid; with macro variation, a second sample of the base colour texture, rotated and scaled, shows through in patches about two repeats across, and brightness and warmth drift over about three, by the strength (0..1). Base colour only. The path tracer applies the same variation with the same integer hash, so traced and drawn images agree (their patterns correlate at 0.99 in the test). Metal, WebGPU and Vulkan (compiled, not run here); the DirectX source has it, but its shipped bytecode is rebuilt on Windows, so DirectX draws without it until then. It uses float 83 of the material slot, the padding after the world mapping. Test: `OffscreenRenderTest.MacroVariationVariesWorldMappedTexturesAlikeDrawnAndTraced`.
+
 ## [0.44.1] - 2026-12-01
 
 ### Fixed
