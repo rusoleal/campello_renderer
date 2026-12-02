@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.46.0] - 2026-12-02
+
 ### Changed
 - **Path tracing on Metal is about twice as fast where ray tracing runs in software (Intel Macs) when no material is alpha-masked.** Every ray went through an intersection query whose candidate loop alpha tests hits; Metal runs that loop much slower than its plain intersector. A scene without alpha-masked materials (all its instances opaque) now uses the plain intersector, with the same hits. On an Intel UHD 630, a sample of 400 boxes at 512 x 512 takes 38 ms instead of 77. Merging the boxes into one instance changed nothing (76 ms). A scene with alpha-masked materials still alpha tests every hit. The raster's ray-traced effects (`rt_effects.metal`) still use the query loop.
 
