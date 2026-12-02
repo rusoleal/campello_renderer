@@ -79,7 +79,7 @@ struct TraceUniforms {
     float cameraUp[4];
     float tuning[4];         // x indirect clamp (0 off), y sampler (0 random, 1 Sobol)
     uint32_t envSampling[4]; // x environment table resolution per face (0: none)
-    uint32_t lights[4];      // x emissive triangles sampled as lights, y the band's first row
+    uint32_t lights[4];      // x emissive triangles sampled as lights, y the band's first row, z alpha-masked materials
     float camera[4];         // x lens aperture radius, y focus distance, z tone mapping
     float probeOrigin[4];
     float probeSpacing[4];
@@ -759,7 +759,7 @@ bool PathTracer::rebuild(const RenderScene& scene, const Renderer& renderer, boo
         }
         if (!vertexNormals_ || !tangents_) return false;
         materials_ = device_->createBuffer(materials.size() * sizeof(MaterialInfo), tableUsage, materials.data());
-        webMasked_ = std::any_of(materials.begin(), materials.end(), [](const MaterialInfo& m) { return m.alphaCutoff > 0.0f; });
+        masked_ = std::any_of(materials.begin(), materials.end(), [](const MaterialInfo& m) { return m.alphaCutoff > 0.0f; });
     }
     instances_ = device_->createBuffer(instanceInfo.size() * sizeof(InstanceInfo), tableUsage, instanceInfo.data());
     tlas_ = device_->createTopLevelAccelerationStructure(tlasDesc);
@@ -1503,6 +1503,7 @@ bool PathTracer::render(const RenderScene& sceneIn, const Renderer& renderer, ui
     u.envSampling[3] = samplesNow;
     u.lights[0] = emissiveSampling_ ? emissiveCount_ : 0u;
     u.lights[1] = reflectionPass ? 0u : bandRow_;  // the band's first row
+    u.lights[2] = masked_ ? 1u : 0u;  // else the plain intersector (Metal)
     u.camera[0] = projection_ == Projection::perspective ? apertureRadius_ : 0.0f;
     u.camera[1] = focusDistance_;
     u.camera[2] = static_cast<float>(toneMapping_);
@@ -1513,7 +1514,7 @@ bool PathTracer::render(const RenderScene& sceneIn, const Renderer& renderer, ui
         webEncoder = device_->createCommandEncoder();
         if (!webEncoder || !gatherWebData(webEncoder, envSampled, portalCount)) return false;
         std::copy(std::begin(webOffsets_), std::end(webOffsets_), u.webOffsets);
-        u.webOffsets[5] = webMasked_ ? 1u : 0u;
+        u.webOffsets[5] = masked_ ? 1u : 0u;
         u.webOffsets[6] = width_;
         u.webOffsets[7] = height_;
     }

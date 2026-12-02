@@ -130,7 +130,7 @@ struct TraceUniforms {
     float4   cameraUp;      // panorama: up, the poles
     float4   tuning;        // x indirect clamp (0 off), y sampler (0 random, 1 Sobol), z noise target (0 off), w its minimum samples
     uint4    envSampling;   // x environment distribution resolution per cube face (0: none), y light portals, z resolution divisor (preview: 1 / z of the output's), w samples per pixel in this dispatch
-    uint4    lights;        // x emissive triangles sampled as lights, y first row of this dispatch (a band of a sample)
+    uint4    lights;        // x emissive triangles sampled as lights, y first row of this dispatch (a band of a sample), z 1 when some materials are alpha-masked
     float4   camera;        // x lens aperture radius (0: a pinhole), y focus distance, z tone mapping (0 PBR Neutral, 1 ACES, 2 AgX)
     // Probe rays (mode 3, PathTracer::traceProbeRays()): a grid of probes,
     // each tracing rays along rotated spherical Fibonacci directions.
@@ -786,6 +786,7 @@ inline uint invertCdf(device const EnvTexel* table, uint count, float u, thread 
 // candidate hit counts only where the base colour's alpha reaches the
 // cutoff, as the raster shader discards.
 struct AlphaScene {
+    bool                       masked;     // some materials are (else every instance is opaque)
     device const InstanceInfo* instances;
     device const MaterialInfo* materials;
     device const float4*       uvs;
@@ -812,7 +813,9 @@ inline bool alphaPasses(AlphaScene a, const array<texture2d<float>, MAX_TEXTURES
     return alpha >= mat.alphaCutoff;
 }
 
-// The intersector's result, from an intersection query that alpha tests.
+// The intersector's result: from an intersection query that alpha tests,
+// or (no alpha-masked materials) the plain intersector, about twice as fast
+// where ray tracing runs in software (Intel Macs).
 struct TraceHit {
     intersection_type type;
     float  distance;
@@ -823,6 +826,20 @@ struct TraceHit {
 
 inline TraceHit traceRay(ray r, instance_acceleration_structure scene, uint mask, bool anyHit, AlphaScene a,
                          const array<texture2d<float>, MAX_TEXTURES> textures) {
+    if (!a.masked) {
+        intersector<triangle_data, instancing> isect;
+        isect.assume_geometry_type(geometry_type::triangle);
+        isect.force_opacity(forced_opacity::opaque);
+        isect.accept_any_intersection(anyHit);
+        const auto res = isect.intersect(r, scene, mask);
+        TraceHit h;
+        h.type = res.type;
+        h.distance = res.distance;
+        h.instance_id = res.instance_id;
+        h.primitive_id = res.primitive_id;
+        h.triangle_barycentric_coord = res.triangle_barycentric_coord;
+        return h;
+    }
     intersection_params params;
     params.assume_geometry_type(geometry_type::triangle);
     params.accept_any_intersection(anyHit);
@@ -940,7 +957,7 @@ kernel void pathTrace(instance_acceleration_structure scene      [[buffer(0)]],
     // the hit's distance go to reflectionOut's left half, the hit's normal
     // to its right half.
     const bool gi = u.size.w == 4u;
-    const AlphaScene alphaScene{instances, materials, uvs};
+    const AlphaScene alphaScene{u.lights.z != 0u, instances, materials, uvs};
     const bool fromGBuffer = reflections || gi;
     float3 firstHitNormal = float3(0.0);
     float3 firstDirection = float3(0.0);

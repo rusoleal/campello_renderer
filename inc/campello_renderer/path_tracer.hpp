@@ -630,7 +630,7 @@ private:
     std::shared_ptr<systems::leal::campello_gpu::Buffer> webOut_;
     uint64_t webDataKey_ = 0;      // the buffers webData_ was gathered from
     uint32_t webOffsets_[8] = {};  // TraceUniforms::webOffsets, webOffsets2
-    bool webMasked_ = false;       // some materials alpha-masked (alpha tested hits)
+    bool masked_ = false;          // some materials alpha-masked (alpha tested hits)
     // Gathers webData_ from instances_, materials_ and the light tables when
     // one of them changed (encoded into `encoder`).
     bool gatherWebData(const std::shared_ptr<systems::leal::campello_gpu::CommandEncoder>& encoder, bool envSampled,
