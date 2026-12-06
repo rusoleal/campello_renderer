@@ -87,6 +87,7 @@ protected:
         asset = loadQuads();
         ASSERT_NE(asset, nullptr);
         renderer->setAsset(asset);
+        asset = renderer->getAsset();  // its working copy: what it draws and poses
         renderer->resize(kSize, kSize);
         renderer->createDefaultPipelines(PixelFormat::rgba8unorm);
         renderer->setSkyboxEnabled(false);
@@ -319,3 +320,42 @@ TEST_F(InteractivityRenderTest, ObjectModelReadsAndWritesTheAsset) {
 }
 
 }  // namespace interactivity_test
+
+namespace interactivity_test {
+
+// getAnimationDuration() was 0 until the animation had been played or posed
+// once, so an app that wrapped its own clock by it never moved.
+TEST_F(InteractivityRenderTest, AnAnimationsDurationIsKnownBeforeItPlays) {
+    if (!device) GTEST_SKIP() << "No GPU device available";
+    EXPECT_DOUBLE_EQ(renderer->getAnimationDuration(0), 2.0);
+    EXPECT_DOUBLE_EQ(renderer->getAnimationDuration(1), 0.0);  // none
+    renderer->poseAnimation(0, 0.5);
+    EXPECT_DOUBLE_EQ(renderer->getAnimationDuration(0), 2.0);
+}
+
+// Posing wrote into the glTF given to setAsset(): two renderers of one file
+// showed each other's poses, and the app's glTF changed under it.
+TEST_F(InteractivityRenderTest, RenderersOfOneGltfKeepTheirOwnPoses) {
+    if (!device) GTEST_SKIP() << "No GPU device available";
+    const auto given = loadQuads();
+    ASSERT_NE(given, nullptr);
+    Renderer a(device), b(device);
+    a.setAsset(given);
+    b.setAsset(given);
+    a.poseAnimation(0, 1.0);
+    b.poseAnimation(0, 2.0);
+    const auto x = [](const std::shared_ptr<GLTF>& gltf) { return (*gltf->nodes)[0].translation.data[0]; };
+    EXPECT_NEAR(x(a.getAsset()), 1.0, 1e-6);
+    EXPECT_NEAR(x(b.getAsset()), 2.0, 1e-6);
+    EXPECT_NEAR(x(given), 0.0, 1e-6) << "the given glTF is never changed";
+
+    // Material pointers too (KHR_interactivity writes the same values).
+    InteractivityObjectModel model(a);
+    const double green[4] = {0, 1, 0, 1};
+    ASSERT_TRUE(model.setPointer("/materials/0/pbrMetallicRoughness/baseColorFactor", Value::ofFloats(Sig::Float4, green)));
+    EXPECT_DOUBLE_EQ((*a.getAsset()->materials)[0].pbrMetallicRoughness->baseColorFactor.data[1], 1.0);
+    EXPECT_DOUBLE_EQ((*b.getAsset()->materials)[0].pbrMetallicRoughness->baseColorFactor.data[1], 0.0);
+    EXPECT_DOUBLE_EQ((*given->materials)[0].pbrMetallicRoughness->baseColorFactor.data[1], 0.0);
+}
+
+} // namespace interactivity_test

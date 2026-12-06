@@ -323,7 +323,8 @@ namespace systems::leal::campello_renderer {
 
     private:
         std::shared_ptr<systems::leal::campello_gpu::Device> device;
-        std::shared_ptr<systems::leal::gltf::GLTF> asset;
+        std::shared_ptr<systems::leal::gltf::GLTF> asset;   // setAsset()'s working copy
+        const systems::leal::gltf::GLTF *sourceAsset = nullptr;  // the glTF setAsset() was given (identity only)
         std::string assetBasePath;
         // Images decoded ahead of setAsset() (imageDecoder()); each is
         // released once uploaded.
@@ -1375,10 +1376,18 @@ namespace systems::leal::campello_renderer {
         // can't rely on Device's own vkDeviceWaitIdle instead.
         ~Renderer();
 
+        /// The glTF to draw. The renderer keeps a working copy of it: what it
+        /// writes as it plays animations, poses them or runs KHR_interactivity
+        /// (node transforms and morph weights, material, camera and light
+        /// values) is its own, so several renderers can show one glTF at
+        /// different poses and the given glTF is never changed. Its buffers,
+        /// meshes, images and animations are shared, not copied.
         void setAsset(std::shared_ptr<systems::leal::gltf::GLTF> asset);
         /// setAsset() with images decoded beforehand by imageDecoder()'s
         /// function; those it lacks are decoded here, as by setAsset(asset).
         void setAsset(std::shared_ptr<systems::leal::gltf::GLTF> asset, std::shared_ptr<DecodedImages> decoded);
+        /// The renderer's working copy of the glTF given to setAsset(), with
+        /// its current pose: change it to change what's drawn.
         std::shared_ptr<systems::leal::gltf::GLTF> getAsset();
 
         /// A function that decodes an asset's images on any thread, so that

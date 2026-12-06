@@ -1035,9 +1035,105 @@ std::function<std::shared_ptr<DecodedImages>(const systems::leal::gltf::GLTF&)> 
     };
 }
 
+namespace {
+
+namespace G = systems::leal::gltf;
+
+template <typename T>
+std::shared_ptr<T> ownCopy(const std::shared_ptr<T> &p) {
+    return p ? std::make_shared<T>(*p) : nullptr;
+}
+
+// A texture info of its own, with its own KHR_texture_transform (pointers
+// write its offset, rotation and scale).
+template <typename T>
+std::shared_ptr<T> ownTexture(const std::shared_ptr<T> &p) {
+    auto copy = ownCopy(p);
+    if (copy) copy->khrTextureTransform = ownCopy(copy->khrTextureTransform);
+    return copy;
+}
+
+// Everything of a material that animation pointers and KHR_interactivity
+// write: its factors, its extensions' factors and its texture transforms.
+G::Material ownMaterial(const G::Material &m) {
+    G::Material c = m;
+    if ((c.pbrMetallicRoughness = ownCopy(m.pbrMetallicRoughness))) {
+        c.pbrMetallicRoughness->baseColorTexture = ownTexture(c.pbrMetallicRoughness->baseColorTexture);
+        c.pbrMetallicRoughness->metallicRoughnessTexture = ownTexture(c.pbrMetallicRoughness->metallicRoughnessTexture);
+    }
+    c.normalTexture = ownTexture(m.normalTexture);
+    c.occlusionTexture = ownTexture(m.occlusionTexture);
+    c.emissiveTexture = ownTexture(m.emissiveTexture);
+    if ((c.khrMaterialsTransmission = ownCopy(m.khrMaterialsTransmission)))
+        c.khrMaterialsTransmission->transmissionTexture = ownTexture(c.khrMaterialsTransmission->transmissionTexture);
+    if ((c.khrMaterialsClearcoat = ownCopy(m.khrMaterialsClearcoat))) {
+        auto &e = *c.khrMaterialsClearcoat;
+        e.clearcoatTexture = ownTexture(e.clearcoatTexture);
+        e.clearcoatRoughnessTexture = ownTexture(e.clearcoatRoughnessTexture);
+        e.clearcoatNormalTexture = ownTexture(e.clearcoatNormalTexture);
+    }
+    if ((c.khrMaterialsSheen = ownCopy(m.khrMaterialsSheen))) {
+        c.khrMaterialsSheen->sheenColorTexture = ownTexture(c.khrMaterialsSheen->sheenColorTexture);
+        c.khrMaterialsSheen->sheenRoughnessTexture = ownTexture(c.khrMaterialsSheen->sheenRoughnessTexture);
+    }
+    if ((c.khrMaterialsSpecular = ownCopy(m.khrMaterialsSpecular))) {
+        c.khrMaterialsSpecular->specularTexture = ownTexture(c.khrMaterialsSpecular->specularTexture);
+        c.khrMaterialsSpecular->specularColorTexture = ownTexture(c.khrMaterialsSpecular->specularColorTexture);
+    }
+    if ((c.khrMaterialsVolume = ownCopy(m.khrMaterialsVolume)))
+        c.khrMaterialsVolume->thicknessTexture = ownTexture(c.khrMaterialsVolume->thicknessTexture);
+    if ((c.khrMaterialsIridescence = ownCopy(m.khrMaterialsIridescence))) {
+        c.khrMaterialsIridescence->iridescenceTexture = ownTexture(c.khrMaterialsIridescence->iridescenceTexture);
+        c.khrMaterialsIridescence->iridescenceThicknessTexture =
+            ownTexture(c.khrMaterialsIridescence->iridescenceThicknessTexture);
+    }
+    if ((c.khrMaterialsAnisotropy = ownCopy(m.khrMaterialsAnisotropy)))
+        c.khrMaterialsAnisotropy->anisotropyTexture = ownTexture(c.khrMaterialsAnisotropy->anisotropyTexture);
+    if ((c.khrMaterialsDiffuseTransmission = ownCopy(m.khrMaterialsDiffuseTransmission))) {
+        auto &e = *c.khrMaterialsDiffuseTransmission;
+        e.diffuseTransmissionTexture = ownTexture(e.diffuseTransmissionTexture);
+        e.diffuseTransmissionColorTexture = ownTexture(e.diffuseTransmissionColorTexture);
+    }
+    return c;
+}
+
+std::shared_ptr<G::Camera> ownCamera(const std::shared_ptr<G::Camera> &camera) {
+    if (auto p = std::dynamic_pointer_cast<G::PerspectiveCamera>(camera)) return std::make_shared<G::PerspectiveCamera>(*p);
+    if (auto o = std::dynamic_pointer_cast<G::OrthographicCamera>(camera)) return std::make_shared<G::OrthographicCamera>(*o);
+    return camera;
+}
+
+// The renderer's working copy of an asset: what it writes as it animates
+// (node transforms and weights, materials, cameras, lights) is its own, so
+// two renderers can show one glTF at different poses. The data that's never
+// written (buffers, meshes, images, animations...) is shared, not copied.
+std::shared_ptr<G::GLTF> workingCopy(const std::shared_ptr<G::GLTF> &asset) {
+    if (!asset) return nullptr;
+    auto copy = std::make_shared<G::GLTF>(*asset);
+    if (asset->nodes) copy->nodes = std::make_shared<std::vector<G::Node>>(*asset->nodes);
+    if (asset->materials) {
+        auto materials = std::make_shared<std::vector<G::Material>>();
+        materials->reserve(asset->materials->size());
+        for (const auto &m : *asset->materials) materials->push_back(ownMaterial(m));
+        copy->materials = std::move(materials);
+    }
+    if (asset->cameras) {
+        auto cameras = std::make_shared<std::vector<std::shared_ptr<G::Camera>>>();
+        cameras->reserve(asset->cameras->size());
+        for (const auto &c : *asset->cameras) cameras->push_back(ownCamera(c));
+        copy->cameras = std::move(cameras);
+    }
+    if (asset->khrLightsPunctual)
+        copy->khrLightsPunctual = std::make_shared<std::vector<G::KHRLightPunctual>>(*asset->khrLightsPunctual);
+    return copy;
+}
+
+} // namespace
+
 void Renderer::setAsset(std::shared_ptr<systems::leal::gltf::GLTF> asset, std::shared_ptr<DecodedImages> decoded) {
     decodedImages = asset ? std::move(decoded) : nullptr;
-    setAssetImpl(std::move(asset));
+    sourceAsset = asset.get();
+    setAssetImpl(workingCopy(asset));
     decodedImages.reset();  // what setScene() didn't use (other scenes) is decoded again when needed
 }
 
@@ -10661,7 +10757,8 @@ GpuMaterial* Renderer::uploadMaterial(const systems::leal::gltf::Material& mater
     // materials, textures and samplers are cached by (asset, index) and get
     // their own uniform slots. (Keyed by index alone, every such asset's
     // material 0 came back as the scene's material 0.)
-    const bool sceneAsset = this->asset && this->asset.get() == &asset;
+    // The scene's: the working copy, or the glTF given to setAsset() (the same indices).
+    const bool sceneAsset = this->asset && (this->asset.get() == &asset || sourceAsset == &asset);
     if (!sceneAsset && materialIndex >= 0) {
         const auto it = foreignMaterialCache.find({&asset, materialIndex});
         if (it != foreignMaterialCache.end()) return it->second;

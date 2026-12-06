@@ -89,6 +89,9 @@ private:
     std::unordered_map<std::string, std::vector<float>> animatedPointers;
 
     void initDuration(int32_t animIndex);
+
+    // The animation's last keyframe time, in seconds (0 if it has none).
+    double keyframeDuration(int32_t animIndex) const;
 };
 
 } // namespace systems::leal::campello_renderer
