@@ -122,6 +122,33 @@ Without `Feature::raytracing` the presets fall back to raster only. MetalFX is t
 
 `registerProgram(desc)` loads your shaders (`program.hpp`) and returns a handle. Set `GpuMaterial::program` to that handle to draw the material with them. You can write one source in Slang for every backend, or one file per backend, and compile it with `campello_renderer_add_shader_program()` (CMake). Programs draw in the opaque and transparent passes, follow the material's culling and blending, and can read the built-in material and frame bindings.
 
+### A whole loaded model with your program
+
+`setAssetProgram(handle)` draws the asset given to `setAsset()` with your program instead of PBR: every primitive, with its material's bindings, culling and blending. `setAssetProgram(kPbrProgram)` goes back. The debug views (`setViewMode()`) stay built-in. This is how an app gives a glTF model its own look (a hologram, a toon or x-ray style) without the library growing a shading variant for it.
+
+### Your program's parameters (Metal)
+
+`setProgramParameters(handle, &values, sizeof values)` gives every draw of the program up to 256 bytes of your own data (a tint, a time, a strength), copied and used from the next `render()`. The vertex stage reads them at `[[buffer(CAMPELLO_PROGRAM_PARAMETERS_BUFFER)]]`; hand what the fragment stage needs to it as outputs (`[[flat]]` for constants). Other backends: not yet.
+
+### Skins and morph targets in your program (Metal)
+
+`campello::deform()` applies a mesh's morph targets and then its skin exactly as the built-in vertex stage does (which calls it too). Declare its buffers with `CAMPELLO_DEFORM_PARAMETERS`, read `JOINTS_0` and `WEIGHTS_0` in the `[[stage_in]]` struct, and list them in `ShaderProgramDesc::vertexReads`:
+
+```metal
+vertex VertexOut vertexMain(VertexIn in [[stage_in]],
+                            constant MyParameters &p [[buffer(CAMPELLO_PROGRAM_PARAMETERS_BUFFER)]],
+                            CAMPELLO_DEFORM_PARAMETERS) {
+    const campello::Deformed d = CAMPELLO_DEFORM(in.position, in.normal, float3(0.0), in.joints, in.weights);
+    VertexOut out;
+    out.position = CAMPELLO_MVP(in) * float4(d.position, 1.0);
+    out.normal = (CAMPELLO_MODEL(in) * float4(d.normal, 0.0)).xyz;
+    out.tint = p.tint;
+    return out;
+}
+```
+
+Meshes without a skin or morph targets get identity and empty data, so the same code draws every mesh.
+
 ### Lighting inputs (Metal)
 
 `program_interface.metal.h` exposes what the renderer's effects give the built-in PBR shader. App programs use the same structs and helpers; the built-in shader includes this header too, so it's exactly what PBR uses.

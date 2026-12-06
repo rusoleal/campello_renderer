@@ -341,12 +341,7 @@ struct NodeTransforms {
 // to match the 11-float buffer the renderer uploads per node (updateMorphWeights).
 // Delta buffers are laid out target-major: target t's deltas for vertex v are
 // at index t * vertexCount + v, selected by [[vertex_id]] below.
-struct MorphInfo {
-    float targetCount;
-    float hasNormal;
-    float vertexCount;
-    float weights[8];
-};
+using MorphInfo = campello::MorphInfo;  // program_interface.metal.h
 
 // The PBR vertex stage (vertexMain, gbufferVertex): morphing, skinning,
 // instancing, the tangent frame. morphedPosition: the position after
@@ -396,44 +391,14 @@ inline VertexOut pbrVertex(
         normalUV = selectUV(in.texcoord0, in.texcoord1, mat.texCoord1Mask, kUV1Normal);
     }
 
-    // Morph targets applied before skinning, per glTF 2.0's evaluation order.
-    float3 morphedPosition = in.position;
-    float3 morphedNormal = in.normal;
-    uint morphTargetCount = uint(morph.targetCount);
-    if (morphTargetCount > 0) {
-        uint morphVertexCount = uint(morph.vertexCount);
-        bool morphHasNormal = morph.hasNormal > 0.5;
-        for (uint i = 0; i < morphTargetCount; i++) {
-            float w = morph.weights[i];
-            if (w != 0.0) {
-                morphedPosition += w * float3(morphPositions[i * morphVertexCount + vertexID]);
-                if (morphHasNormal) {
-                    morphedNormal += w * float3(morphNormals[i * morphVertexCount + vertexID]);
-                }
-            }
-        }
-    }
-
-    // Skeletal mesh skinning: blend up to 4 joint matrices.
-    float4 skinnedPos = float4(morphedPosition, 1.0);
-    float3 skinnedNormal = morphedNormal;
-    float3 skinnedTangent = in.tangent.xyz;
-    float weightSum = in.weights.x + in.weights.y + in.weights.z + in.weights.w;
-    if (weightSum > 0.001 && jointMatrices != nullptr) {
-        skinnedPos = float4(0.0);
-        skinnedNormal = float3(0.0);
-        skinnedTangent = float3(0.0);
-        for (int i = 0; i < 4; i++) {
-            float w = in.weights[i];
-            if (w > 0.0) {
-                uint j = in.joints[i];
-                float4x4 jm = jointMatrices[j];
-                skinnedPos    += w * (jm * float4(morphedPosition, 1.0));
-                skinnedNormal += w * (jm * float4(morphedNormal, 0.0)).xyz;
-                skinnedTangent += w * (jm * float4(in.tangent.xyz, 0.0)).xyz;
-            }
-        }
-    }
+    // Morph targets, then skinning (glTF 2.0's order): the same code app
+    // programs call (program_interface.metal.h).
+    const campello::Deformed deformed = campello::deform(in.position, in.normal, in.tangent.xyz, in.joints, in.weights,
+                                                         jointMatrices, morph, morphPositions, morphNormals, vertexID);
+    const float3 morphedPosition = deformed.morphed;
+    float4 skinnedPos = float4(deformed.position, 1.0);
+    float3 skinnedNormal = deformed.normal;
+    float3 skinnedTangent = deformed.tangent;
 
     float4x4 mvp   = nodeTransforms[0].mvp;
     float4x4 model = nodeTransforms[0].model;

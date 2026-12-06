@@ -39,7 +39,96 @@
 #define CAMPELLO_MVP(in)   metal::float4x4((in).campelloMvp0, (in).campelloMvp1, (in).campelloMvp2, (in).campelloMvp3)
 #define CAMPELLO_MODEL(in) metal::float4x4((in).campelloModel0, (in).campelloModel1, (in).campelloModel2, (in).campelloModel3)
 
+// ===========================================================================
+// Deformation (vertex stage): skins and morph targets, as the built-in PBR
+// vertex stage does them (it calls campello::deform() too). Declare the
+// buffers with CAMPELLO_DEFORM_PARAMETERS, read JOINTS_0 / WEIGHTS_0 (and
+// NORMAL, TANGENT) in the [[stage_in]] struct, and list them in
+// ShaderProgramDesc::vertexReads so skinned meshes are drawn with the
+// program. The renderer binds identity / empty data for meshes without a
+// skin or morph targets, so the same code draws every mesh.
+// ===========================================================================
+#define CAMPELLO_JOINT_MATRICES_BUFFER    20  // float4x4[]: the node's joint palette
+#define CAMPELLO_MORPH_INFO_BUFFER        21  // campello::MorphInfo
+#define CAMPELLO_MORPH_POSITIONS_BUFFER   22  // packed_float3[targetCount * vertexCount]
+#define CAMPELLO_MORPH_NORMALS_BUFFER     23  // packed_float3[targetCount * vertexCount]
+
+// App parameters (vertex stage): Renderer::setProgramParameters()' bytes for
+// this program, at most 256. The fragment stage reads what it needs from the
+// vertex stage's outputs (e.g. [[flat]]).
+#define CAMPELLO_PROGRAM_PARAMETERS_BUFFER 24
+
+#define CAMPELLO_DEFORM_PARAMETERS                                                                   \
+    device const metal::float4x4 *campelloJointMatrices [[buffer(CAMPELLO_JOINT_MATRICES_BUFFER)]],     \
+    constant campello::MorphInfo &campelloMorph [[buffer(CAMPELLO_MORPH_INFO_BUFFER)]],                 \
+    device const metal::packed_float3 *campelloMorphPositions [[buffer(CAMPELLO_MORPH_POSITIONS_BUFFER)]], \
+    device const metal::packed_float3 *campelloMorphNormals [[buffer(CAMPELLO_MORPH_NORMALS_BUFFER)]],     \
+    uint campelloVertexId [[vertex_id]]
+
 namespace campello {
+
+/// Morph target weights for the draw (up to 8 targets).
+struct MorphInfo {
+    float targetCount;
+    float hasNormal;
+    float vertexCount;
+    float weights[8];
+};
+
+/// A vertex after its morph targets and its skin, in the mesh's space.
+struct Deformed {
+    metal::float3 position;
+    metal::float3 morphed;  ///< The position after the morph targets, before the skin.
+    metal::float3 normal;
+    metal::float3 tangent;
+};
+
+/// Morph targets first, then up to 4 joints, per glTF 2.0's order.
+/// jointMatrices may be null (no skin).
+inline Deformed deform(metal::float3 position, metal::float3 normal, metal::float3 tangent, metal::uint4 joints,
+                       metal::float4 weights, device const metal::float4x4 *jointMatrices,
+                       constant MorphInfo &morph, device const metal::packed_float3 *morphPositions,
+                       device const metal::packed_float3 *morphNormals, uint vertexId) {
+    const uint targetCount = uint(morph.targetCount);
+    if (targetCount > 0) {
+        const uint vertexCount = uint(morph.vertexCount);
+        const bool hasNormal = morph.hasNormal > 0.5;
+        for (uint i = 0; i < targetCount; i++) {
+            const float w = morph.weights[i];
+            if (w != 0.0) {
+                position += w * metal::float3(morphPositions[i * vertexCount + vertexId]);
+                if (hasNormal) normal += w * metal::float3(morphNormals[i * vertexCount + vertexId]);
+            }
+        }
+    }
+    Deformed out;
+    out.position = position;
+    out.morphed = position;
+    out.normal = normal;
+    out.tangent = tangent;
+    const float weightSum = weights.x + weights.y + weights.z + weights.w;
+    if (weightSum > 0.001 && jointMatrices != nullptr) {
+        metal::float4 p = metal::float4(0.0);
+        out.normal = metal::float3(0.0);
+        out.tangent = metal::float3(0.0);
+        for (int i = 0; i < 4; i++) {
+            const float w = weights[i];
+            if (w > 0.0) {
+                const metal::float4x4 jm = jointMatrices[joints[i]];
+                p += w * (jm * metal::float4(position, 1.0));
+                out.normal += w * (jm * metal::float4(normal, 0.0)).xyz;
+                out.tangent += w * (jm * metal::float4(tangent, 0.0)).xyz;
+            }
+        }
+        out.position = p.xyz;
+    }
+    return out;
+}
+
+/// deform() with the CAMPELLO_DEFORM_PARAMETERS' names.
+#define CAMPELLO_DEFORM(position, normal, tangent, joints, weights)                                          \
+    campello::deform((position), (normal), (tangent), (joints), (weights), campelloJointMatrices, campelloMorph, \
+                     campelloMorphPositions, campelloMorphNormals, campelloVertexId)
 
 struct NodeTransforms {
     metal::float4x4 mvp;    // clip from local: clip = mvp * float4(position, 1)
