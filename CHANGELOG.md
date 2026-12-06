@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Added
+- **A loaded model drawn with an app program**: `Renderer::setAssetProgram(handle)` draws the asset given to `setAsset()` with an app shader program instead of PBR (its materials' bindings, culling and blending as for PBR; `kPbrProgram` goes back; the debug views stay built-in). An app gives a glTF model its own look (a hologram, a toon style) without the library growing a shading variant. Test: `OffscreenRenderTest.AnAppProgramDrawsTheLoadedAssetWithItsParameters`.
+- **Program parameters**: `Renderer::setProgramParameters(handle, data, size)` gives every draw of an app program up to 256 bytes of the app's own data (a tint, a time), read by the vertex stage at `[[buffer(CAMPELLO_PROGRAM_PARAMETERS_BUFFER)]]` (Metal). One copy per frame in flight, so changing them never touches a frame still on the GPU. Test: `ProgramParametersHaveLimits`.
+- **Skins and morph targets in app programs** (Metal): `campello::deform()` and `CAMPELLO_DEFORM_PARAMETERS` in `program_interface.metal.h` apply a mesh's morph targets and skin as the built-in vertex stage does; the built-in stage now calls the same function (its pixels are unchanged). Test: `AnAppProgramMorphsTheLoadedAssetAsPbrDoes`.
+
 ### Changed
 - **campello_gpu v0.40.1** (was v0.39.1): native handles for interop (`Device::getNativeHandle()`, `Texture::getNativeHandle()`), Vulkan `copyTextureToBuffer()` honouring `bytesPerRow`, and the Windows pixel format helpers linked into the library. Apps that use campello_widgets (which pins v0.40.1) can now share one campello_gpu with the renderer. README and CLAUDE.md list the dependency versions actually pinned.
 

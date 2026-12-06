@@ -1,5 +1,6 @@
 #include "element_id_shaders.h"
 #include "custom_lit_shaders.h"
+#include "tint_deform_shaders.h"
 #include <campello_image/texture_encoder.hpp>
 #include <gtest/gtest.h>
 #include <campello_renderer/campello_renderer.hpp>
@@ -3733,6 +3734,105 @@ TEST_F(OffscreenRenderTest, GltfSkinPosesTheMesh) {
     EXPECT_TRUE(litAt(pixels, 51, 32)) << "the posed quad (x = 0.6)";
     EXPECT_FALSE(litAt(pixels, 32, 32)) << "the rest position (x = 0)";
     renderer->clearCameraOverride();
+}
+
+// setAssetProgram(): an app program draws a loaded glTF, skinned by
+// campello::deform() as the built-in shader does, in the colour
+// setProgramParameters() gives it; back to PBR with kPbrProgram.
+TEST_F(OffscreenRenderTest, AnAppProgramDrawsTheLoadedAssetWithItsParameters) {
+    if (!device) GTEST_SKIP() << "No GPU device available";
+    auto asset = GLTF::loadGLTF(kGltfSkinnedQuad, kNoOpLoader);
+    ASSERT_NE(asset, nullptr);
+    renderer->setAsset(asset);
+    renderer->resize(64, 64);
+    renderer->createDefaultPipelines(systems::leal::campello_gpu::PixelFormat::rgba8unorm);
+    const ProgramHandle tint = renderer->registerProgram(tint_deform_shaders::desc());
+    if (tint == kInvalidProgram) GTEST_SKIP() << "tint_deform program not compiled for this backend";
+    renderer->setClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    renderer->setSkyboxEnabled(false);
+    const float identity[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+    renderer->setCameraMatrices(identity, identity);
+    auto tex = makeOffscreenTexture(64, 64);
+    auto view = tex->createView(systems::leal::campello_gpu::PixelFormat::rgba8unorm, 1);
+    const auto pixel = [](const std::vector<uint8_t>& p, int x, int y) {
+        const size_t i = (size_t(y) * 64 + size_t(x)) * 4;
+        return std::array<int, 3>{p[i], p[i + 1], p[i + 2]};
+    };
+
+    renderer->setAssetProgram(tint);
+    EXPECT_EQ(renderer->getAssetProgram(), tint);
+    const float red[4] = {1.0f, 0.0f, 0.0f, 1.0f};
+    ASSERT_TRUE(renderer->setProgramParameters(tint, red, sizeof red));
+    renderer->render(view);
+    auto pixels = readBackPixels(tex);
+    EXPECT_EQ(pixel(pixels, 51, 32), (std::array<int, 3>{255, 0, 0})) << "the posed quad (x = 0.6), in red";
+    EXPECT_FALSE(litAt(pixels, 32, 32)) << "the rest position (x = 0): the program skinned it";
+
+    const float green[4] = {0.0f, 1.0f, 0.0f, 1.0f};
+    ASSERT_TRUE(renderer->setProgramParameters(tint, green, sizeof green));
+    renderer->render(view);
+    pixels = readBackPixels(tex);
+    EXPECT_EQ(pixel(pixels, 51, 32), (std::array<int, 3>{0, 255, 0})) << "the new parameters";
+
+    renderer->setAssetProgram(kPbrProgram);
+    renderer->render(view);
+    pixels = readBackPixels(tex);
+    EXPECT_TRUE(litAt(pixels, 51, 32)) << "PBR draws it, posed";
+    EXPECT_NE(pixel(pixels, 51, 32), (std::array<int, 3>{0, 255, 0})) << "not with the program";
+    renderer->clearCameraOverride();
+}
+
+TEST_F(OffscreenRenderTest, AnAppProgramMorphsTheLoadedAssetAsPbrDoes) {
+    if (!device) GTEST_SKIP() << "No GPU device available";
+    const auto render = [&](bool program) -> std::vector<uint8_t> {
+        renderer = std::make_unique<systems::leal::campello_renderer::Renderer>(device);
+        char json[4096];
+        snprintf(json, sizeof(json), kGltfMorphTriangleTemplate, 1.0);
+        auto asset = GLTF::loadGLTF(std::string(json), kNoOpLoader);
+        if (!asset) return {};
+        renderer->setAsset(asset);
+        renderer->resize(64, 64);
+        renderer->createDefaultPipelines(systems::leal::campello_gpu::PixelFormat::rgba8unorm);
+        renderer->setClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+        renderer->setSkyboxEnabled(false);
+        if (program) {
+            const ProgramHandle tint = renderer->registerProgram(tint_deform_shaders::desc());
+            if (tint == kInvalidProgram) return {};
+            const float white[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+            renderer->setProgramParameters(tint, white, sizeof white);
+            renderer->setAssetProgram(tint);
+        }
+        auto tex = makeOffscreenTexture(64, 64);
+        if (!tex) return {};
+        auto view = tex->createView(systems::leal::campello_gpu::PixelFormat::rgba8unorm, 1);
+        renderer->render(view);
+        return readBackPixels(tex);
+    };
+    const auto coverage = [](const std::vector<uint8_t>& p) {
+        std::vector<bool> lit(64 * 64);
+        for (size_t i = 0; i < lit.size(); ++i) lit[i] = p[i * 4] + p[i * 4 + 1] + p[i * 4 + 2] > 30;
+        return lit;
+    };
+    const auto pbr = render(false);
+    const auto app = render(true);
+    if (app.empty()) GTEST_SKIP() << "tint_deform program not compiled for this backend";
+    ASSERT_EQ(pbr.size(), 64u * 64u * 4u);
+    ASSERT_EQ(app.size(), pbr.size());
+    const auto a = coverage(pbr);
+    const auto b = coverage(app);
+    EXPECT_GT(std::count(b.begin(), b.end(), true), 20) << "drawn";
+    EXPECT_EQ(a, b) << "the same morphed triangle";
+}
+
+TEST_F(OffscreenRenderTest, ProgramParametersHaveLimits) {
+    if (!device) GTEST_SKIP() << "No GPU device available";
+    const float color[4] = {1.0f, 0.0f, 0.0f, 1.0f};
+    EXPECT_FALSE(renderer->setProgramParameters(kPbrProgram, color, sizeof color)) << "not for the built-in program";
+    std::vector<uint8_t> big(Renderer::kProgramParametersMaxSize + 1);
+    EXPECT_FALSE(renderer->setProgramParameters(1, big.data(), big.size())) << "too big";
+    EXPECT_TRUE(renderer->setProgramParameters(1, big.data(), Renderer::kProgramParametersMaxSize));
+    EXPECT_FALSE(renderer->setProgramParameters(1, nullptr, 4));
+    EXPECT_TRUE(renderer->setProgramParameters(1, nullptr, 0)) << "removed";
 }
 
 // EXT_mesh_gpu_instancing: the same 0.5 x 0.5 quad drawn twice, its

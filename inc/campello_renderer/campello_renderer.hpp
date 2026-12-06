@@ -859,6 +859,18 @@ namespace systems::leal::campello_renderer {
             bool gbuffer = false;  // it was renderGBuffer()'s
         };
         FrameResources frameResources[kMaxFramesInFlight];
+        // setAssetProgram() / setProgramParameters().
+        ProgramHandle assetProgram = kPbrProgram;
+        struct ProgramParameters {
+            std::vector<uint8_t> bytes;
+            uint64_t version = 0;
+            std::shared_ptr<systems::leal::campello_gpu::Buffer> buffers[kMaxFramesInFlight];
+            uint64_t uploaded[kMaxFramesInFlight] = {};
+        };
+        std::unordered_map<ProgramHandle, ProgramParameters> programParameters;
+        // Binds `program`'s parameters (this frame's copy) for the next draws.
+        void bindProgramParameters(const std::shared_ptr<systems::leal::campello_gpu::RenderPassEncoder>& rpe,
+                                   ProgramHandle program);
         uint32_t currentFrameIndex = 0;
 
         // Per-frame bind groups for lights (10) and camera (18).
@@ -1663,6 +1675,25 @@ namespace systems::leal::campello_renderer {
         /// see program.hpp for the shader contract). Returns kInvalidProgram
         /// when the desc has no binary for this backend or it doesn't load.
         ProgramHandle registerProgram(const ShaderProgramDesc& desc);
+        /// Draws the loaded asset (setAsset(), render(colorView)) with an
+        /// app program instead of the built-in PBR shaders: every primitive,
+        /// with its material's bindings, culling and blending as for PBR,
+        /// skinned and morphed meshes included if the program deforms them
+        /// (campello::deform(), program_interface.metal.h). kPbrProgram (the
+        /// default) goes back to PBR; an unknown handle draws PBR. The debug
+        /// views (setViewMode()) stay built-in. Scenes given to
+        /// render(RenderScene) choose per material (GpuMaterial::program).
+        void setAssetProgram(ProgramHandle program) { assetProgram = program; }
+        ProgramHandle getAssetProgram() const { return assetProgram; }
+        /// App data for every draw of `program` (at most
+        /// kProgramParametersMaxSize bytes, copied): a tint, a time, a
+        /// strength. The vertex stage reads it at [[buffer(
+        /// CAMPELLO_PROGRAM_PARAMETERS_BUFFER)]] (Metal; other backends not
+        /// yet). Takes effect from the next render(); size 0 removes it.
+        /// False when too big or for the built-in program.
+        bool setProgramParameters(ProgramHandle program, const void* data, size_t size);
+        static constexpr size_t kProgramParametersMaxSize = 256;
+        static constexpr uint32_t kProgramParametersSlot = 24;  ///< Metal [[buffer(24)]]
         /// True when meshes with this layout can be drawn by the program.
         bool supportsProgram(ProgramHandle program, const VertexLayout& layout) const {
             return meshRecipe.ready && program < programs.size() && vertexStageFor(program, layout) != nullptr;

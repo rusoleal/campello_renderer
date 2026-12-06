@@ -4516,6 +4516,39 @@ void Renderer::uploadClipUniforms(const std::shared_ptr<systems::leal::campello_
     buffer->upload(160, sizeof(block), &block);
 }
 
+bool Renderer::setProgramParameters(ProgramHandle program, const void* data, size_t size) {
+    if (program == kPbrProgram || size > kProgramParametersMaxSize || (size > 0 && data == nullptr)) return false;
+    if (size == 0) {
+        programParameters.erase(program);
+        return true;
+    }
+    auto& parameters = programParameters[program];
+    const auto* bytes = static_cast<const uint8_t*>(data);
+    parameters.bytes.assign(bytes, bytes + size);
+    ++parameters.version;
+    return true;
+}
+
+void Renderer::bindProgramParameters(const std::shared_ptr<systems::leal::campello_gpu::RenderPassEncoder>& rpe,
+                                     ProgramHandle program) {
+    namespace GPU = systems::leal::campello_gpu;
+    if (!meshRecipe.rawBufferSlots) return;  // Metal only, so far
+    const auto found = programParameters.find(program);
+    if (found == programParameters.end()) return;
+    auto& parameters = found->second;
+    // One copy per frame in flight: a frame still on the GPU keeps its own.
+    auto& buffer = parameters.buffers[currentFrameIndex];
+    if (!buffer) buffer = device->createBuffer(kProgramParametersMaxSize, GPU::BufferUsage::uniform);
+    if (!buffer) return;
+    if (parameters.uploaded[currentFrameIndex] != parameters.version) {
+        uint8_t padded[kProgramParametersMaxSize] = {};
+        std::memcpy(padded, parameters.bytes.data(), parameters.bytes.size());
+        buffer->upload(0, kProgramParametersMaxSize, padded);
+        parameters.uploaded[currentFrameIndex] = parameters.version;
+    }
+    setVertexBufferIfChanged(rpe, kProgramParametersSlot, buffer, 0);
+}
+
 ProgramHandle Renderer::registerProgram(const ShaderProgramDesc& desc) {
     namespace GPU = systems::leal::campello_gpu;
     if (!device || !meshRecipe.ready) return kInvalidProgram;
@@ -8640,12 +8673,22 @@ void Renderer::renderPrimitive(
     // vs_instanced; the other backends apply instances in every stage.
     const auto instancedNode = nodeInstanceData.find(nodeIndex);
     const bool instancedDraw = instancedNode != nodeInstanceData.end() && instancedNode->second.matrixBuffer;
+    // setAssetProgram(): an app program draws every primitive (not the
+    // debug views).
+    const ProgramHandle appProgram =
+        (!debugView && assetProgram != kPbrProgram && assetProgram < programs.size()) ? assetProgram : kPbrProgram;
     const MeshPipelineEntry* entry = debugView
         ? meshPipeline(MeshProgram::debug, *layout, false, false, skinnedStage, kAllMaterialFeatures, instancedDraw)
+        : appProgram != kPbrProgram
+        ? meshPipeline(appProgram, MeshProgram::textured, *layout, doubleSided || clipping, useBlend,
+                       systems::leal::campello_gpu::PixelFormat::invalid,
+                       systems::leal::campello_gpu::PrimitiveTopology::triangleList, false, skinnedStage,
+                       kAllMaterialFeatures, instancedDraw)
         : meshPipeline((hasTexture || clipping) ? MeshProgram::textured : MeshProgram::flat, *layout,
                        doubleSided || clipping, useBlend, skinnedStage,
                        drawMaterialFeatures(matIdx >= 0 ? (uint32_t)(matIdx + 1) : 0u), instancedDraw);
     if (!entry) return;
+    if (appProgram != kPbrProgram) bindProgramParameters(rpe, appProgram);
     activeMeshSlots = &entry->slots;
     if (entry->pipeline.get() != currentPipelineObject) {
         rpe->setPipeline(entry->pipeline);
@@ -8676,7 +8719,8 @@ void Renderer::renderPrimitive(
     bool sharesFlatAndTexturedPipeline = !hasFlatProgram();
     bool needsTextures = (wantedVariant == 2 || wantedVariant == 5 ||
                           wantedVariant == 7 || wantedVariant == 9) ||
-                          sharesFlatAndTexturedPipeline;
+                          sharesFlatAndTexturedPipeline ||
+                          appProgram != kPbrProgram;  // app programs use the full built-in layout
     if (needsTextures) {
         std::shared_ptr<systems::leal::campello_gpu::BindGroup> bg = defaultBindGroup;
         if (matIdx >= 0 && (size_t)matIdx < materialBindGroups.size() && materialBindGroups[matIdx]) {
@@ -12802,6 +12846,8 @@ void Renderer::renderPrimitive(
         boundMeshGroups.fill(nullptr);  // (a new pipeline layout may unbind them)
         currentPipelineVariant = -1;
     }
+
+    if (program != kPbrProgram && !isGBufferProgram(program)) bindProgramParameters(rpe, program);
 
     // --- 2. Bind bind groups ---
     bool needsTextures = !debugView;

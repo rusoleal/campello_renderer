@@ -249,6 +249,12 @@ if(CAMPELLO_RENDERER_BUILD_TEST)
         NAME custom_lit
         METAL test/shaders/custom_lit.metal
         VERTEX_READS "semanticBit(VertexSemantic::position)")
+    # App program for a loaded asset: deforms, tinted by its parameters (Metal).
+    campello_renderer_add_shader_program(
+        TARGET ${PROJECT_NAME}_test
+        NAME tint_deform
+        METAL test/shaders/tint_deform.metal
+        VERTEX_READS "semanticBit(VertexSemantic::position) | semanticBit(VertexSemantic::normal) | semanticBit(VertexSemantic::joints) | semanticBit(VertexSemantic::weights)")
     if(EMSCRIPTEN)
         # WebGPU: the suite is a web page, run in headless Chrome by
         # campello_gpu's tests/webgpu/run_in_browser.mjs (see test/webgpu/).
