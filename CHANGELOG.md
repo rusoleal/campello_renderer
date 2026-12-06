@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.47.2] - 2026-12-06
+
 ### Fixed
 - **`campello_renderer_add_shader_program()` rebuilds a program when a header it includes changes**, the app's own headers too. It only watched the shader source and the library's interface headers, so editing a header several programs share left stale binaries with no error. The Metal and GLSL compilers now write dependency files (`-MMD`; glslc `-MD`, glslangValidator `--depfile`) that CMake reads (`DEPFILE`). Slang, HLSL and WGSL sources still rebuild only on their own file and the interface headers.
 
