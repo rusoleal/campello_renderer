@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.47.1] - 2026-12-06
+
 ### Fixed
 - **`getAnimationDuration()` is known before an animation plays**: it was 0 until the animation had been played or posed once, so an app that wrapped its own clock by it stayed on the first frame. It now comes from the keyframes. Test: `InteractivityRenderTest.AnAnimationsDurationIsKnownBeforeItPlays`.
 - **Renderers no longer write into the glTF given to `setAsset()`**. Playing or posing animations, animation pointers and KHR_interactivity wrote node transforms, morph weights and material, camera and light values into the app's glTF. Two renderers of one file showed each other's poses, and the app's glTF changed under it. Test: `InteractivityRenderTest.RenderersOfOneGltfKeepTheirOwnPoses`.
