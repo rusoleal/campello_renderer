@@ -29,6 +29,12 @@ void GltfAnimator::initDuration(int32_t animIndex) {
     if (animIndex < 0 || (size_t)animIndex >= asset->animations->size()) return;
     auto &state = animationStates[animIndex];
     if (state.duration > 0.0) return;
+    state.duration = keyframeDuration(animIndex);
+}
+
+double GltfAnimator::keyframeDuration(int32_t animIndex) const {
+    if (!asset || !asset->animations) return 0.0;
+    if (animIndex < 0 || (size_t)animIndex >= asset->animations->size()) return 0.0;
     auto &anim = (*asset->animations)[(size_t)animIndex];
     // Determine duration from the max keyframe time across all channels.
     double maxTime = 0.0;
@@ -50,7 +56,7 @@ void GltfAnimator::initDuration(int32_t animIndex) {
             }
         }
     }
-    state.duration = maxTime;
+    return maxTime;
 }
 
 void GltfAnimator::update(double dt) {
@@ -374,11 +380,12 @@ std::string GltfAnimator::getAnimationName(uint32_t animationIndex) const {
 
 double GltfAnimator::getAnimationDuration(uint32_t animationIndex) const {
     if (!asset || !asset->animations || animationIndex >= asset->animations->size()) return 0.0;
+    // Known before the animation is first played or posed: from its keyframes.
     auto it = animationStates.find((int32_t)animationIndex);
-    if (it != animationStates.end()) {
+    if (it != animationStates.end() && it->second.duration > 0.0) {
         return it->second.duration;
     }
-    return 0.0;
+    return keyframeDuration((int32_t)animationIndex);
 }
 
 const std::unordered_map<std::string, std::vector<float>>& GltfAnimator::getAnimatedPointers() const {

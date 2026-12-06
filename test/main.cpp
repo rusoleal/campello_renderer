@@ -158,6 +158,16 @@ TEST(VersionTest, VersionHasMajorMinorPatch) {
 // Renderer construction
 // ---------------------------------------------------------------------------
 
+// setAsset() keeps a working copy: a GLTF of its own (its own nodes) that
+// shares the given one's buffers and meshes.
+static bool isWorkingCopyOf(const std::shared_ptr<GLTF> &copy, const std::shared_ptr<GLTF> &given) {
+    if (!copy || !given || copy == given) return false;
+    if (copy->buffers != given->buffers || copy->meshes != given->meshes) return false;
+    if (given->nodes && (copy->nodes == given->nodes || !copy->nodes || copy->nodes->size() != given->nodes->size()))
+        return false;
+    return true;
+}
+
 TEST(RendererConstructionTest, NullDeviceDoesNotCrash) {
     EXPECT_NO_THROW(Renderer renderer(nullptr));
 }
@@ -193,7 +203,7 @@ TEST(SetAssetTest, SetAssetWithNoScenes) {
     ASSERT_NE(asset, nullptr);
     Renderer renderer(nullptr);
     renderer.setAsset(asset);
-    EXPECT_EQ(renderer.getAsset(), asset);
+    EXPECT_TRUE(isWorkingCopyOf(renderer.getAsset(), asset));
 }
 
 TEST(SetAssetTest, SetAssetWithOneEmptyScene) {
@@ -201,7 +211,7 @@ TEST(SetAssetTest, SetAssetWithOneEmptyScene) {
     ASSERT_NE(asset, nullptr);
     Renderer renderer(nullptr);
     EXPECT_NO_THROW(renderer.setAsset(asset));
-    EXPECT_EQ(renderer.getAsset(), asset);
+    EXPECT_TRUE(isWorkingCopyOf(renderer.getAsset(), asset));
 }
 
 TEST(SetAssetTest, SetAssetWithTwoScenes) {
@@ -209,7 +219,7 @@ TEST(SetAssetTest, SetAssetWithTwoScenes) {
     ASSERT_NE(asset, nullptr);
     Renderer renderer(nullptr);
     EXPECT_NO_THROW(renderer.setAsset(asset));
-    EXPECT_EQ(renderer.getAsset(), asset);
+    EXPECT_TRUE(isWorkingCopyOf(renderer.getAsset(), asset));
 }
 
 TEST(SetAssetTest, SetAssetWithCameraNode) {
@@ -217,7 +227,7 @@ TEST(SetAssetTest, SetAssetWithCameraNode) {
     ASSERT_NE(asset, nullptr);
     Renderer renderer(nullptr);
     EXPECT_NO_THROW(renderer.setAsset(asset));
-    EXPECT_EQ(renderer.getAsset(), asset);
+    EXPECT_TRUE(isWorkingCopyOf(renderer.getAsset(), asset));
 }
 
 TEST(SetAssetTest, SetAssetWithMeshNode) {
@@ -225,7 +235,7 @@ TEST(SetAssetTest, SetAssetWithMeshNode) {
     ASSERT_NE(asset, nullptr);
     Renderer renderer(nullptr);
     EXPECT_NO_THROW(renderer.setAsset(asset));
-    EXPECT_EQ(renderer.getAsset(), asset);
+    EXPECT_TRUE(isWorkingCopyOf(renderer.getAsset(), asset));
 }
 
 TEST(SetAssetTest, SetAssetTwiceReplacesAsset) {
@@ -234,14 +244,14 @@ TEST(SetAssetTest, SetAssetTwiceReplacesAsset) {
     Renderer renderer(nullptr);
     renderer.setAsset(asset1);
     renderer.setAsset(asset2);
-    EXPECT_EQ(renderer.getAsset(), asset2);
+    EXPECT_TRUE(isWorkingCopyOf(renderer.getAsset(), asset2));
 }
 
 TEST(SetAssetTest, SetAssetThenClearWithNull) {
     auto asset = GLTF::loadGLTF(kGltfOneEmptyScene, kNoOpLoader);
     Renderer renderer(nullptr);
     renderer.setAsset(asset);
-    EXPECT_EQ(renderer.getAsset(), asset);
+    EXPECT_TRUE(isWorkingCopyOf(renderer.getAsset(), asset));
     renderer.setAsset(nullptr);
     EXPECT_EQ(renderer.getAsset(), nullptr);
 }
@@ -252,7 +262,7 @@ TEST(SetAssetTest, SetAssetThenClearThenSetAgain) {
     renderer.setAsset(asset);
     renderer.setAsset(nullptr);
     renderer.setAsset(asset);
-    EXPECT_EQ(renderer.getAsset(), asset);
+    EXPECT_TRUE(isWorkingCopyOf(renderer.getAsset(), asset));
 }
 
 TEST(SetAssetTest, SetAssetWithBasisuTextureDoesNotCrash) {
@@ -263,7 +273,7 @@ TEST(SetAssetTest, SetAssetWithBasisuTextureDoesNotCrash) {
     EXPECT_EQ((*asset->textures)[0].khr_texture_basisu, 1);
     Renderer renderer(nullptr);
     EXPECT_NO_THROW(renderer.setAsset(asset));
-    EXPECT_EQ(renderer.getAsset(), asset);
+    EXPECT_TRUE(isWorkingCopyOf(renderer.getAsset(), asset));
 }
 
 // ---------------------------------------------------------------------------
@@ -403,7 +413,7 @@ TEST(SequenceTest, FullLifecycleWithAsset) {
     renderer.setCamera(0);
     EXPECT_NO_THROW(renderer.render());
     EXPECT_NO_THROW(renderer.update(0.016));
-    EXPECT_EQ(renderer.getAsset(), asset);
+    EXPECT_TRUE(isWorkingCopyOf(renderer.getAsset(), asset));
 }
 
 TEST(SequenceTest, ReplaceAssetAndRender) {
@@ -415,7 +425,7 @@ TEST(SequenceTest, ReplaceAssetAndRender) {
     renderer.setAsset(asset2);
     renderer.setScene(0);
     EXPECT_NO_THROW(renderer.render());
-    EXPECT_EQ(renderer.getAsset(), asset2);
+    EXPECT_TRUE(isWorkingCopyOf(renderer.getAsset(), asset2));
 }
 
 TEST(SequenceTest, SimulateFrameLoop) {
