@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.47.0] - 2026-12-06
+
 ### Added
 - **A loaded model drawn with an app program**: `Renderer::setAssetProgram(handle)` draws the asset given to `setAsset()` with an app shader program instead of PBR (its materials' bindings, culling and blending as for PBR; `kPbrProgram` goes back; the debug views stay built-in). An app gives a glTF model its own look (a hologram, a toon style) without the library growing a shading variant. Test: `OffscreenRenderTest.AnAppProgramDrawsTheLoadedAssetWithItsParameters`.
 - **Program parameters**: `Renderer::setProgramParameters(handle, data, size)` gives every draw of an app program up to 256 bytes of the app's own data (a tint, a time), read by the vertex stage at `[[buffer(CAMPELLO_PROGRAM_PARAMETERS_BUFFER)]]` (Metal). One copy per frame in flight, so changing them never touches a frame still on the GPU. Test: `ProgramParametersHaveLimits`.
