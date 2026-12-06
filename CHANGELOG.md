@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Changed
+- **campello_gpu v0.40.1** (was v0.39.1): native handles for interop (`Device::getNativeHandle()`, `Texture::getNativeHandle()`), Vulkan `copyTextureToBuffer()` honouring `bytesPerRow`, and the Windows pixel format helpers linked into the library. Apps that use campello_widgets (which pins v0.40.1) can now share one campello_gpu with the renderer. README and CLAUDE.md list the dependency versions actually pinned.
+
 ## [0.46.0] - 2026-12-02
 
 ### Changed
