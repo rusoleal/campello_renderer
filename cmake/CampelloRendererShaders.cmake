@@ -24,6 +24,9 @@
 # Backends without a compiled binary get an empty one (registerProgram()
 # returns kInvalidProgram there). Shaders include the interface headers as
 # "campello_renderer/shaders/program_interface.*" (-I <campello_renderer>/inc).
+# Metal and GLSL programs rebuild when any header they include changes (the
+# compilers' dependency files); Slang, HLSL and WGSL ones on their own source
+# and the interface headers.
 
 set(CAMPELLO_RENDERER_SHADER_CMAKE_DIR "${CMAKE_CURRENT_LIST_DIR}" CACHE INTERNAL "")
 set(CAMPELLO_RENDERER_SHADER_INCLUDE_DIR "${CMAKE_CURRENT_LIST_DIR}/../inc" CACHE INTERNAL "")
@@ -118,10 +121,13 @@ function(campello_renderer_add_shader_program)
         get_filename_component(src "${ARG_METAL}" ABSOLUTE BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
         set(air "${out_dir}/${ARG_NAME}.air")
         set(lib "${out_dir}/${ARG_NAME}.metallib")
+        # -MMD: the compiler lists every header the shader includes (the
+        # app's own too), so editing one rebuilds the program.
         add_custom_command(OUTPUT "${lib}"
-            COMMAND xcrun -sdk ${sdk} metal -c "${src}" -I "${inc}" -o "${air}"
+            COMMAND xcrun -sdk ${sdk} metal -c "${src}" -I "${inc}" -MMD -MF "${lib}.d" -MT "${lib}" -o "${air}"
             COMMAND xcrun -sdk ${sdk} metallib "${air}" -o "${lib}"
             DEPENDS "${src}" ${interface_headers}
+            DEPFILE "${lib}.d"
             COMMENT "Compiling Metal shader program ${ARG_NAME}"
             VERBATIM)
         list(APPEND binaries "${lib}")
@@ -141,16 +147,18 @@ function(campello_renderer_add_shader_program)
                 set(var VULKAN_FRAGMENT)
             endif()
             set(spv "${out_dir}/${ARG_NAME}_${stage}.spv")
+            # Both write the headers the shader includes, so editing one rebuilds it.
             if(CAMPELLO_GLSLC)
-                set(cmd "${CAMPELLO_GLSLC}" -fshader-stage=${stage} "${src}" -I "${inc}" -o "${spv}")
+                set(cmd "${CAMPELLO_GLSLC}" -fshader-stage=${stage} "${src}" -I "${inc}" -MD -MF "${spv}.d" -MT "${spv}" -o "${spv}")
             elseif(CAMPELLO_GLSLANG)
-                set(cmd "${CAMPELLO_GLSLANG}" -V -S ${stage} "${src}" "-I${inc}" -o "${spv}")
+                set(cmd "${CAMPELLO_GLSLANG}" -V -S ${stage} "${src}" "-I${inc}" --depfile "${spv}.d" -o "${spv}")
             else()
                 break()
             endif()
             add_custom_command(OUTPUT "${spv}"
                 COMMAND ${cmd}
                 DEPENDS "${src}" ${interface_headers}
+                DEPFILE "${spv}.d"
                 COMMENT "Compiling SPIR-V shader ${ARG_NAME} (${stage})"
                 VERBATIM)
             list(APPEND binaries "${spv}")
