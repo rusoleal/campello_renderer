@@ -546,6 +546,9 @@ namespace systems::leal::campello_renderer {
             // WebGPU: vs_instanced (EXT_mesh_gpu_instancing): the draw binds
             // its transform with bindWebGpuInstanced() and draws from instance 0.
             bool instanced = false;
+            // WebGPU: an app program's pipeline. Its group 2 has the program's
+            // parameters beside the transforms (webgpuProgramDrawBindGroupLayout).
+            bool programDraw = false;
         };
         MeshPipelineRecipe meshRecipe;
         std::unordered_map<uint64_t, MeshPipelineEntry> meshPipelineCache;
@@ -1179,6 +1182,27 @@ namespace systems::leal::campello_renderer {
         std::shared_ptr<systems::leal::campello_gpu::Buffer> webgpuInstanceTransformBuffer;
         uint32_t webgpuInstanceSlot = 0;
         std::unordered_map<uint64_t, std::shared_ptr<systems::leal::campello_gpu::BindGroup>> webgpuInstancedGroups;
+        // WebGPU: app programs' parameters (setProgramParameters()). Every
+        // group is taken (2: transforms, 3: deformation), so they're binding
+        // 2 of an app program's own group 2 layout, beside the transforms
+        // (binding 0): a 256-byte uniform, read by both stages. App programs
+        // whose vertex stage reads JOINTS_0 always take the deform group 3
+        // (webgpuProgramSkinnedPipelineLayout), with the default palette and
+        // no morph targets for draws that don't deform. bindProgramParameters()
+        // chooses the buffer (webgpuDefaultProgramParameters, zeros, for a
+        // program without any); bindWebGpuTransforms() binds the group.
+        std::shared_ptr<systems::leal::campello_gpu::BindGroupLayout> webgpuProgramDrawBindGroupLayout;
+        std::shared_ptr<systems::leal::campello_gpu::PipelineLayout> webgpuProgramPipelineLayout;
+        std::shared_ptr<systems::leal::campello_gpu::PipelineLayout> webgpuProgramSkinnedPipelineLayout;
+        std::shared_ptr<systems::leal::campello_gpu::Buffer> webgpuDefaultProgramParameters;
+        std::shared_ptr<systems::leal::campello_gpu::Buffer> webgpuProgramParametersBuffer;  // the next draw's
+        bool webgpuProgramDraw = false;  // the bound pipeline is an app program's
+        struct WebGpuProgramDrawGroup {
+            std::shared_ptr<systems::leal::campello_gpu::Buffer> transforms;
+            std::shared_ptr<systems::leal::campello_gpu::Buffer> parameters;
+            std::shared_ptr<systems::leal::campello_gpu::BindGroup> group;
+        };
+        std::unordered_map<uint64_t, WebGpuProgramDrawGroup> webgpuProgramDrawGroups;
         // Binds `transform` (32 floats: clip from local, world from local,
         // column-major) for an instanced draw and makes it draw from instance 0.
         void bindWebGpuInstanced(const std::shared_ptr<systems::leal::campello_gpu::RenderPassEncoder> &rpe,
@@ -1696,12 +1720,21 @@ namespace systems::leal::campello_renderer {
         ProgramHandle getAssetProgram() const { return assetProgram; }
         /// App data for every draw of `program` (at most
         /// kProgramParametersMaxSize bytes, copied): a tint, a time, a
-        /// strength. The vertex stage reads it at [[buffer(
-        /// CAMPELLO_PROGRAM_PARAMETERS_BUFFER)]] (Metal; other backends not
-        /// yet). Takes effect from the next render(); size 0 removes it.
-        /// False when too big or for the built-in program.
+        /// strength. Metal: the vertex stage reads it at [[buffer(
+        /// CAMPELLO_PROGRAM_PARAMETERS_BUFFER)]]. Vulkan: push constants, both
+        /// stages (CAMPELLO_PROGRAM_PARAMETERS in program_interface.glsl).
+        /// WebGPU: a uniform at group 2 binding 2, both stages
+        /// (program_interface.wgsl). Not yet on DirectX. Takes effect from
+        /// the next render(); size 0 removes it. False when too big or for
+        /// the built-in program.
         bool setProgramParameters(ProgramHandle program, const void* data, size_t size);
+        /// 128 bytes on Vulkan (what every device takes as push constants),
+        /// 256 elsewhere: parameters that must work everywhere fit in 128.
+#if (defined(ANDROID) || defined(__linux__)) && !defined(__EMSCRIPTEN__)
+        static constexpr size_t kProgramParametersMaxSize = 128;
+#else
         static constexpr size_t kProgramParametersMaxSize = 256;
+#endif
         static constexpr uint32_t kProgramParametersSlot = 24;  ///< Metal [[buffer(24)]]
         /// True when meshes with this layout can be drawn by the program.
         bool supportsProgram(ProgramHandle program, const VertexLayout& layout) const {

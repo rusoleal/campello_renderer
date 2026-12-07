@@ -31,3 +31,10 @@ vec4 campello_clip(vec3 position) {
     return clip;
 }
 #endif
+
+// App data from Renderer::setProgramParameters(): push constants, read by
+// both stages, at most Renderer::kProgramParametersMaxSize (128) bytes,
+// std430 (a vec4 at each 16 bytes, as Metal's float4). Declare the block
+// the same in both stages:
+//   CAMPELLO_PROGRAM_PARAMETERS Parameters { vec4 color; } parameters;
+#define CAMPELLO_PROGRAM_PARAMETERS layout(push_constant, std430) uniform

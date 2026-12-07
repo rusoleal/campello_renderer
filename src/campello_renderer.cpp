@@ -1679,6 +1679,28 @@ void Renderer::ensureVulkanPbrBindGroupLayouts() {
         drawDesc.entries.push_back(e);
         webgpuDrawBindGroupLayout = device->createBindGroupLayout(drawDesc);
     }
+    // App programs' group 2: the transforms and, at binding 2, the program's
+    // parameters (setProgramParameters(); bindProgramParameters()).
+    if (!webgpuProgramDrawBindGroupLayout) {
+        GPU::BindGroupLayoutDescriptor programDesc{};
+        GPU::EntryObject transforms{};
+        transforms.binding    = 0;
+        transforms.visibility = GPU::ShaderStage::vertex;
+        transforms.type       = GPU::EntryObjectType::buffer;
+        transforms.data.buffer.hasDinamicOffaset = false;
+        transforms.data.buffer.minBindingSize    = 128;
+        transforms.data.buffer.type              = GPU::EntryObjectBufferType::readOnlyStorage;
+        programDesc.entries.push_back(transforms);
+        GPU::EntryObject parameters{};
+        parameters.binding    = 2;
+        parameters.visibility = GPU::ShaderStage::vertex | GPU::ShaderStage::fragment;
+        parameters.type       = GPU::EntryObjectType::buffer;
+        parameters.data.buffer.hasDinamicOffaset = false;
+        parameters.data.buffer.minBindingSize    = kProgramParametersMaxSize;
+        parameters.data.buffer.type              = GPU::EntryObjectBufferType::uniform;
+        programDesc.entries.push_back(parameters);
+        webgpuProgramDrawBindGroupLayout = device->createBindGroupLayout(programDesc);
+    }
 #endif
 }
 
@@ -2343,6 +2365,7 @@ void Renderer::setScene(uint32_t index) {
 #if defined(__EMSCRIPTEN__)
         // The previous scene's transform buffers are gone: drop their groups.
         webgpuDrawBindGroups.clear();
+        webgpuProgramDrawGroups.clear();
         webgpuBoundDrawGroup = nullptr;
 #endif
     }
@@ -3644,7 +3667,11 @@ const Renderer::MeshPipelineEntry* Renderer::meshPipeline(
     }
     if (!stage) {
         instanced = false;
-        stage = vertexStageFor(programHandle, layout, lines, wideLines, skinned ? 0u : skinSemantics);
+        // An app program's one vertex stage deforms every draw (with the
+        // default palette and no morph targets when there's nothing to
+        // deform), as on Metal, where its deform() reads them always.
+        const bool appProgram = programHandle != kPbrProgram && !gbuffer;
+        stage = vertexStageFor(programHandle, layout, lines, wideLines, (skinned || appProgram) ? 0u : skinSemantics);
     }
     if (!stage) return nullptr;
 
@@ -3687,6 +3714,12 @@ const Renderer::MeshPipelineEntry* Renderer::meshPipeline(
     // (WebGPU wants every group of the layout bound at each draw).
     if (entry.skinned && programHandle == kPbrProgram && webgpuSkinnedPipelineLayout) {
         d.layout = webgpuSkinnedPipelineLayout;
+    }
+    // App programs: group 2 with their parameters, group 3 if they deform.
+    if (programHandle != kPbrProgram && !gbuffer && !wideLines && webgpuProgramPipelineLayout) {
+        entry.programDraw = true;
+        d.layout = entry.skinned && webgpuProgramSkinnedPipelineLayout ? webgpuProgramSkinnedPipelineLayout
+                                                                      : webgpuProgramPipelineLayout;
     }
     // vs_instanced: group 2 is the draw's transform (a uniform).
     entry.instanced = instanced;
@@ -4485,6 +4518,32 @@ void Renderer::bindWebGpuTransforms(const std::shared_ptr<systems::leal::campell
                                     uint64_t offset) {
     namespace GPU = systems::leal::campello_gpu;
     if (!buffer || !webgpuDrawBindGroupLayout) return;
+    if (webgpuProgramDraw && webgpuProgramDrawBindGroupLayout) {
+        // An app program's pipeline: its group 2 also has its parameters.
+        const auto& parameters = webgpuProgramParametersBuffer;
+        if (!parameters) return;
+        const uint64_t key = (uint64_t)(uintptr_t)buffer.get() * 0x9e3779b97f4a7c15ull ^ (uint64_t)(uintptr_t)parameters.get();
+        auto it = webgpuProgramDrawGroups.find(key);
+        if (it == webgpuProgramDrawGroups.end() || it->second.transforms != buffer || it->second.parameters != parameters) {
+            if (webgpuProgramDrawGroups.size() > 64) {
+                webgpuProgramDrawGroups.clear();
+                webgpuBoundDrawGroup = nullptr;
+            }
+            GPU::BindGroupDescriptor desc{};
+            desc.layout = webgpuProgramDrawBindGroupLayout;
+            desc.entries = {{0, GPU::BufferBinding{buffer, 0, buffer->getLength()}},
+                            {2, GPU::BufferBinding{parameters, 0, kProgramParametersMaxSize}}};
+            auto group = device->createBindGroup(desc, /*persistent=*/true);
+            if (!group) return;
+            it = webgpuProgramDrawGroups.insert_or_assign(key, WebGpuProgramDrawGroup{buffer, parameters, group}).first;
+        }
+        if (it->second.group.get() != webgpuBoundDrawGroup) {
+            rpe->setBindGroup(2, it->second.group);
+            webgpuBoundDrawGroup = it->second.group.get();
+        }
+        webgpuFirstInstance = (uint32_t)(offset / 128);  // sizeof(NodeTransforms)
+        return;
+    }
     std::shared_ptr<GPU::BindGroup> group;
     if (auto it = webgpuDrawBindGroups.find(buffer.get());
         it != webgpuDrawBindGroups.end() && it->second.buffer == buffer) {
@@ -4628,9 +4687,35 @@ bool Renderer::setProgramParameters(ProgramHandle program, const void* data, siz
 void Renderer::bindProgramParameters(const std::shared_ptr<systems::leal::campello_gpu::RenderPassEncoder>& rpe,
                                      ProgramHandle program) {
     namespace GPU = systems::leal::campello_gpu;
-    if (!meshRecipe.rawBufferSlots) return;  // Metal only, so far
     const auto found = programParameters.find(program);
+#if CAMPELLO_RENDERER_VULKAN
+    // Push constants: both stages, the whole block (zeros past the data), so
+    // a program never reads what another left there.
+    uint8_t block[kProgramParametersMaxSize] = {};
+    if (found != programParameters.end()) {
+        std::memcpy(block, found->second.bytes.data(), found->second.bytes.size());
+    }
+    rpe->setPushConstants(GPU::ShaderStage::vertex | GPU::ShaderStage::fragment, 0, sizeof block, block);
+    return;
+#else
+#if CAMPELLO_RENDERER_WEBGPU
+    // Group 2 binding 2, bound with the transforms (bindWebGpuTransforms()):
+    // this frame's copy, or zeros for a program without parameters.
+    if (found == programParameters.end()) {
+        if (!webgpuDefaultProgramParameters) {
+            webgpuDefaultProgramParameters = device->createBuffer(kProgramParametersMaxSize, GPU::BufferUsage::uniform);
+            if (webgpuDefaultProgramParameters) {
+                uint8_t zeros[kProgramParametersMaxSize] = {};
+                webgpuDefaultProgramParameters->upload(0, kProgramParametersMaxSize, zeros);
+            }
+        }
+        webgpuProgramParametersBuffer = webgpuDefaultProgramParameters;
+        return;
+    }
+#else
+    if (!meshRecipe.rawBufferSlots) return;  // Metal, Vulkan and WebGPU, so far
     if (found == programParameters.end()) return;
+#endif
     auto& parameters = found->second;
     // One copy per frame in flight: a frame still on the GPU keeps its own.
     auto& buffer = parameters.buffers[currentFrameIndex];
@@ -4642,7 +4727,12 @@ void Renderer::bindProgramParameters(const std::shared_ptr<systems::leal::campel
         buffer->upload(0, kProgramParametersMaxSize, padded);
         parameters.uploaded[currentFrameIndex] = parameters.version;
     }
+#if CAMPELLO_RENDERER_WEBGPU
+    webgpuProgramParametersBuffer = buffer;
+#else
     setVertexBufferIfChanged(rpe, kProgramParametersSlot, buffer, 0);
+#endif
+#endif
 }
 
 ProgramHandle Renderer::registerProgram(const ShaderProgramDesc& desc) {
@@ -5326,6 +5416,18 @@ void Renderer::createDefaultPipelines(systems::leal::campello_gpu::PixelFormat c
         skinnedDesc.bindGroupLayouts.push_back(webgpuDeformBindGroupLayout);
         webgpuSkinnedPipelineLayout = device->createPipelineLayout(skinnedDesc);
     }
+    // App programs: their own group 2 (transforms + parameters), and group 3
+    // when their vertex stage deforms (meshPipeline()).
+    if (webgpuProgramDrawBindGroupLayout) {
+        GPU::PipelineLayoutDescriptor programDesc{};
+        programDesc.bindGroupLayouts = {vulkanMaterialBindGroupLayout, vulkanFrameBindGroupLayout,
+                                        webgpuProgramDrawBindGroupLayout};
+        webgpuProgramPipelineLayout = device->createPipelineLayout(programDesc);
+        if (webgpuDeformBindGroupLayout) {
+            programDesc.bindGroupLayouts.push_back(webgpuDeformBindGroupLayout);
+            webgpuProgramSkinnedPipelineLayout = device->createPipelineLayout(programDesc);
+        }
+    }
     // vs_instanced's pipelines: group 2 is the draw's own transform, a
     // uniform at binding 1 (bindWebGpuInstanced()), instead of the
     // transforms storage buffer.
@@ -5354,6 +5456,11 @@ void Renderer::createDefaultPipelines(systems::leal::campello_gpu::PixelFormat c
         plDesc.bindGroupLayouts.push_back(skinBindGroupLayout);
         plDesc.bindGroupLayouts.push_back(morphBindGroupLayout);
     }
+    // App programs' parameters (setProgramParameters()): push constants for
+    // both stages. Every set is taken, and they need no descriptor set; the
+    // built-in shaders don't declare them.
+    plDesc.pushConstantRanges = {{GPU::ShaderStage::vertex | GPU::ShaderStage::fragment, 0,
+                                  (uint32_t)kProgramParametersMaxSize}};
 #endif
     vulkanDefaultPipelineLayout = device->createPipelineLayout(plDesc);
     desc.layout = vulkanDefaultPipelineLayout;
@@ -8784,13 +8891,17 @@ void Renderer::renderPrimitive(
                        doubleSided || clipping, useBlend, skinnedStage,
                        drawMaterialFeatures(matIdx >= 0 ? (uint32_t)(matIdx + 1) : 0u), instancedDraw);
     if (!entry) return;
-    if (appProgram != kPbrProgram) bindProgramParameters(rpe, appProgram);
     activeMeshSlots = &entry->slots;
     if (entry->pipeline.get() != currentPipelineObject) {
         rpe->setPipeline(entry->pipeline);
         currentPipelineObject = entry->pipeline.get();
         boundMeshGroups.fill(nullptr);  // (a new pipeline layout may unbind them)
     }
+    // After the pipeline: Vulkan's push constants go to its layout.
+#if CAMPELLO_RENDERER_WEBGPU
+    webgpuProgramDraw = entry->programDraw;
+#endif
+    if (appProgram != kPbrProgram) bindProgramParameters(rpe, appProgram);
     currentPipelineVariant = wantedVariant;
 
     // --- 2. Bind bind groups ---
@@ -12944,6 +13055,9 @@ void Renderer::renderPrimitive(
         currentPipelineVariant = -1;
     }
 
+#if CAMPELLO_RENDERER_WEBGPU
+    webgpuProgramDraw = entry->programDraw;
+#endif
     if (program != kPbrProgram && !isGBufferProgram(program)) bindProgramParameters(rpe, program);
 
     // --- 2. Bind bind groups ---

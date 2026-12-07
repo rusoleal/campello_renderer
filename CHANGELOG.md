@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Added
+- **App programs get their parameters and deform meshes on Vulkan and WebGPU**, as on Metal. On those backends, `setProgramParameters()` reached no shader, and an app program's vertex stage couldn't skin or morph. Programs like campello_fui's model looks couldn't be ported, and a deforming program's stage was never picked for meshes that don't deform.
+  - **Parameters.** Vulkan: push constants, both stages (`CAMPELLO_PROGRAM_PARAMETERS` in `program_interface.glsl`); every descriptor set was taken. WebGPU: a uniform at group 2 binding 2, beside the transforms, both stages (an app program's own group 2 layout); every bind group was taken too. Zeros for a program without parameters.
+  - **`kProgramParametersMaxSize` is 128 bytes on Vulkan**, what every device takes as push constants, and still 256 elsewhere: parameters meant for every backend fit in 128.
+  - **Deformation:** `program_deform.glsl` (`campello_deform()`, sets 2 and 3) and `program_deform.wgsl` (group 3), as Metal's `campello::deform()`. An app program's vertex stage that reads JOINTS_0 now deforms every draw, binding a one-joint identity palette and no morph targets where nothing deforms, as on Metal. Before, on Vulkan and WebGPU it was skipped for draws without a skin.
+  - **`#include` in WGSL programs.** `campello_renderer_add_shader_program(WGSL ...)` expands `#include "file"` lines, each file once: from the source's folder, else the interface headers. WGSL has no includes of its own.
+  - Test program `tint_deform` in GLSL and WGSL: `AnAppProgramDrawsTheLoadedAssetWithItsParameters` and `AnAppProgramMorphsTheLoadedAssetAsPbrDoes` now run on Vulkan (lavapipe) and WebGPU (Chrome).
+
 ## [0.47.2] - 2026-12-06
 
 ### Fixed
