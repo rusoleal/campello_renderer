@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Fixed
+- **The environment's light (IBL) is baked when `setAsset()` or `setEnvironmentMap()` comes before `createDefaultPipelines()`**, as in campello_fui. The bake needs the pipelines, so it returned without baking and was never retried. Every backend then shaded with the raw environment and the BRDF LUT's placeholder: a different light on each, and no reflections on WebGPU. `createDefaultPipelines()` now bakes what's waiting. Test: `PlainMaterialsTakeTheBakedEnvironmentLight`.
+- **Plain materials look the same on Metal as on Vulkan and WebGPU.** Metal shaded non-metal materials without textures with `fragmentMain_flat`: a fixed light, a 0.25 ambient, no environment, no scene lights. They now take the full PBR shader, like every other material and every other backend; the flat variant is gone. **This costs GPU time on Metal** for such materials, the same cost the other backends already paid: 4,900 cubes at 4K went from 6.4 to 13.4 ms a frame (`campello_renderer_bench gltf`, every material non-metal). `render(RenderScene)` never used the flat shader and is unchanged.
+- **Metal's PBR shader samples the environment as the other backends do.** It read the environment maps with the material samplers, which have no mip filter, so on Metal a rough surface reflected the sharp sky (mip 0) whatever level it asked for. It read the BRDF LUT with a repeating sampler, so a surface facing the camera (N.V = 1) blended in the LUT's N.V = 0 edge, a strong Fresnel reflection. Both now use a clamped sampler with linear mips (`environmentSampler`, declared in the shader since every sampler slot is taken). On Vulkan and WebGPU `environmentSampler` now blends between mip levels too. Test: `ASurfaceFacingTheCameraReflectsLittle`.
+- **campello_gpu v0.40.3** (was v0.40.1, whose fence wait could hang `PathTracerSamplesEmissiveSurfaces`).
+- Test `ECSPathRendersToOffscreen` looked for the triangle by a blue below 200. Lit by the environment, the triangle is a light grey that can have more blue than that, so the test now looks for pixels that aren't the clear colour.
+
+With these, the default light and the environment's light on a plain material give the same pixels on Metal, Vulkan (lavapipe) and WebGPU (Chrome), within 2 levels.
+
 ## [0.48.0] - 2026-12-07
 
 ### Added

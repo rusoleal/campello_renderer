@@ -48,7 +48,6 @@ using namespace metal;
 //   [[sampler(23)]]  — sceneColorSampler (clamp-to-edge)
 //
 // Pipeline variants:
-//   fragmentMain_flat     — Lambert + baseColorFactor, no texture sampling
 //   fragmentMain_textured — PBR metallic-roughness with normal mapping
 //   fragmentMain_debug    — Normal visualization for debugging
 // ---------------------------------------------------------------------------
@@ -247,7 +246,7 @@ inline float2 textureUV(float2 uv0, float2 uv1, float packedMask, uint bit, floa
 // Khronos PBR Neutral tone mapping — the glTF-Sample-Renderer's actual current
 // default (see GltfState.ToneMaps.KHR_PBR_NEUTRAL), not the plain Reinhard this
 // replaces. Ported verbatim from the reference's tonemapping.glsl. Shared by
-// fragmentMain_flat, fragmentMain_textured, and skyboxFragment so all three
+// fragmentMain_textured and skyboxFragment so both
 // output paths agree on the same final color transform.
 inline float3 toneMapKhronosPbrNeutral(float3 color) {
     const float startCompression = 0.8f - 0.04f;
@@ -571,117 +570,6 @@ vertex ShadowVertexOut shadowVertexSkinned(
     ShadowVertexOut out;
     out.clipPosition = nodeTransforms[0].mvp * (instanceMatrices[instanceID] * p);
     return out;
-}
-
-// ---------------------------------------------------------------------------
-// Fragment variant: flat — Lambert shading with baseColorFactor only.
-// ---------------------------------------------------------------------------
-fragment float4 fragmentMain_flat(
-    VertexOut                 in  [[stage_in]],
-    constant MaterialUniforms &mat [[buffer(17)]])
-{
-    float4 baseColor = mat.baseColorFactor * in.color0;
-
-    // KHR_materials_transmission (simplified): additional transparency
-    if (mat.transmissionFactor > 0.0) {
-        baseColor.a *= (1.0 - mat.transmissionFactor);
-    }
-
-    if (mat.viewMode > VIEW_MODE_NORMAL + 0.5) {
-        if (abs(mat.viewMode - VIEW_MODE_WORLD_NORMAL) < 0.5) {
-            float3 N = normalize(in.worldNormal);
-            return float4(N * 0.5 + 0.5, 1.0);
-        }
-        if (abs(mat.viewMode - VIEW_MODE_BASE_COLOR) < 0.5) {
-            return float4(baseColor.rgb, 1.0);
-        }
-        if (abs(mat.viewMode - VIEW_MODE_METALLIC) < 0.5) {
-            return float4(mat.metallicFactor, mat.metallicFactor, mat.metallicFactor, 1.0);
-        }
-        if (abs(mat.viewMode - VIEW_MODE_ROUGHNESS) < 0.5) {
-            return float4(mat.roughnessFactor, mat.roughnessFactor, mat.roughnessFactor, 1.0);
-        }
-        if (abs(mat.viewMode - VIEW_MODE_OCCLUSION) < 0.5) {
-            return float4(1.0, 1.0, 1.0, 1.0);
-        }
-        if (abs(mat.viewMode - VIEW_MODE_EMISSIVE) < 0.5) {
-            return float4(mat.emissiveFactor.xyz, 1.0);
-        }
-        if (abs(mat.viewMode - VIEW_MODE_ALPHA) < 0.5) {
-            return float4(baseColor.a, baseColor.a, baseColor.a, 1.0);
-        }
-        if (abs(mat.viewMode - VIEW_MODE_UV0) < 0.5) {
-            return float4(fract(in.texcoord0), 0.0, 1.0);
-        }
-        if (abs(mat.viewMode - VIEW_MODE_SPECULAR_FACTOR) < 0.5) {
-            return float4(1.0, 1.0, 1.0, 1.0);
-        }
-        if (abs(mat.viewMode - VIEW_MODE_SPECULAR_COLOR) < 0.5) {
-            return float4(1.0, 1.0, 1.0, 1.0);
-        }
-        if (abs(mat.viewMode - VIEW_MODE_SHEEN_COLOR) < 0.5) {
-            return float4(0.0, 0.0, 0.0, 1.0);
-        }
-        if (abs(mat.viewMode - VIEW_MODE_SHEEN_ROUGHNESS) < 0.5) {
-            return float4(0.0, 0.0, 0.0, 1.0);
-        }
-        if (abs(mat.viewMode - VIEW_MODE_CLEARCOAT) < 0.5) {
-            return float4(0.0, 0.0, 0.0, 1.0);
-        }
-        if (abs(mat.viewMode - VIEW_MODE_CLEARCOAT_ROUGHNESS) < 0.5) {
-            return float4(0.0, 0.0, 0.0, 1.0);
-        }
-        if (abs(mat.viewMode - VIEW_MODE_CLEARCOAT_NORMAL) < 0.5) {
-            float3 N = normalize(in.worldNormal);
-            return float4(N * 0.5 + 0.5, 1.0);
-        }
-        if (abs(mat.viewMode - VIEW_MODE_TRANSMISSION) < 0.5) {
-            return float4(baseColor.a, baseColor.a, baseColor.a, 1.0);
-        }
-        if (abs(mat.viewMode - VIEW_MODE_ENVIRONMENT) < 0.5) {
-            return float4(0.0, 0.0, 0.0, 1.0);
-        }
-        if (abs(mat.viewMode - VIEW_MODE_IRIDESCENCE) < 0.5) {
-            return float4(0.0, 0.0, 0.0, 1.0);
-        }
-        if (abs(mat.viewMode - VIEW_MODE_ANISOTROPY) < 0.5) {
-            return float4(mat.anisotropyStrength, mat.anisotropyStrength, mat.anisotropyStrength, 1.0);
-        }
-        if (abs(mat.viewMode - VIEW_MODE_DISPERSION) < 0.5) {
-            return float4(mat.dispersion, mat.dispersion, mat.dispersion, 1.0);
-        }
-        return float4(0.0, 0.0, 0.0, 1.0);
-    }
-
-    if (mat.unlit > 1.5) {
-        return float4(0.0);  // a shadow catcher: no shadow map here
-    }
-    if (mat.unlit > 0.5) {
-        return baseColor;
-    }
-
-    float3 lightDir = normalize(float3(0.5, 1.0, 0.5));
-    float3 N        = normalize(in.worldNormal);
-
-    float NdotL = max(dot(N, lightDir), 0.0);
-    float ambient = 0.25;
-    float3 diffuse = baseColor.rgb * NdotL * 0.8;
-    float3 ambientColor = baseColor.rgb * ambient;
-
-    float3 finalColor = ambientColor + diffuse + mat.emissiveFactor.xyz;
-    finalColor = toneMapKhronosPbrNeutral(finalColor);
-    finalColor = linearToSRGBFast(finalColor);
-
-    // glTF spec: alphaMode OPAQUE (0) and MASK (1) must render fully opaque
-    // -- alpha is ignored (OPAQUE) or only used for the cutoff test already
-    // applied above (MASK); only BLEND (2) actually blends by baseColor.a.
-    // Without this, a consumer that composites this renderer's output as a
-    // textured 2D image (rather than presenting it directly to a window,
-    // where an opaque drawable's alpha is simply discarded) can see an
-    // "opaque" material's real color show through as transparent wherever
-    // its albedo texture's alpha channel isn't a clean 1.0.
-    float outAlpha = (mat.alphaMode < 1.5) ? 1.0 : baseColor.a;
-    return float4(finalColor, outAlpha);
 }
 
 // ---------------------------------------------------------------------------
@@ -1022,6 +910,17 @@ static inline MaterialUniforms specializedMaterial(constant MaterialUniforms &in
     return m;
 }
 
+// The environment maps' sampler: linear between mip levels, so a rough
+// surface reads the blurred level it asks for (level(roughness * maxLod)).
+// The material samplers (baseColorSampler...) have no mip filter, and on
+// Metal such a sampler reads mip 0 whatever level is asked: every surface
+// reflected the sharp sky. Declared here: every sampler slot's binding
+// number is taken by a texture. Same filtering as environmentSampler on the
+// other backends. Also the BRDF LUT's: clamped, where baseColorSampler
+// repeats, which at NdotV = 1 (a surface facing the camera) blended in the
+// LUT's NdotV = 0 edge, a strong Fresnel reflection.
+constexpr sampler environmentSampler(filter::linear, mip_filter::linear, address::clamp_to_edge);
+
 fragment float4 fragmentMain_textured(
     VertexOut        inRaw                     [[stage_in]],
     constant MaterialUniforms &materialIn      [[buffer(17)]],
@@ -1339,7 +1238,7 @@ fragment float4 fragmentMain_textured(
         // mode 2) — not a raw environmentMap sample, so no hand-tuned
         // brightness fudge factor is needed the way the old raw-sample
         // approximation required.
-        float3 envDiffuse = irradianceEnvironmentMap.sample(baseColorSampler, N).rgb;
+        float3 envDiffuse = irradianceEnvironmentMap.sample(environmentSampler, N).rgb;
         float3 diffuseIrradiance = envDiffuse * mat.environmentIntensity;
         // Screen-space lighting (opaque, non-transmissive surfaces): the
         // scene colour slot holds reflections (left) and indirect diffuse
@@ -1360,7 +1259,7 @@ fragment float4 fragmentMain_textured(
 
         // Specular: sample using reflection direction, blurred by roughness.
         float3 R = reflect(-viewDir, N);
-        float3 envSpecular = environmentMap.sample(baseColorSampler, R, level(roughness * envMaxLod)).rgb;
+        float3 envSpecular = environmentMap.sample(environmentSampler, R, level(roughness * envMaxLod)).rgb;
         float f0_scalar = (mat.ior - 1.0) / (mat.ior + 1.0);
         f0_scalar *= f0_scalar;
         float3 F0 = mix(float3(f0_scalar) * mat.specularColorFactor.xyz, baseColor.rgb, metallic);
@@ -1369,7 +1268,7 @@ fragment float4 fragmentMain_textured(
             float3 iridF0 = EvalIridescence(1.0, mat.iridescenceIor, NdotV, iridescenceThickness, F0);
             F0 = mix(F0, iridF0, iridescenceFactor);
         }
-        float3 F = iblGGXFresnel(NdotV, roughness, F0, brdfLutTexture, baseColorSampler);
+        float3 F = iblGGXFresnel(NdotV, roughness, F0, brdfLutTexture, environmentSampler);
         float3 specularRadiance = envSpecular * mat.environmentIntensity;
         // Ray traced reflections (opaque, non-transmissive surfaces; the
         // transparent pass has the scene colour in that slot): the radiance
@@ -1385,7 +1284,7 @@ fragment float4 fragmentMain_textured(
         // blurred by the clearcoat layer's own roughness.
         if (ccFactor > 0.0) {
             float3 ccR = reflect(-viewDir, ccN);
-            float3 envCC = environmentMap.sample(baseColorSampler, ccR, level(ccRoughness * envMaxLod)).rgb;
+            float3 envCC = environmentMap.sample(environmentSampler, ccR, level(ccRoughness * envMaxLod)).rgb;
             float ccFresnel = F_Schlick_scalar(0.04f, ccNdotV);
             iblClearcoat = envCC * ccFresnel * ccFactor * mat.environmentIntensity;
         }
@@ -1474,7 +1373,7 @@ fragment float4 fragmentMain_textured(
                 // come out brighter and washed out.
                 transmitted[ch] = pow(max(sceneColorTexture.sample(scSampler, sampleUV[ch], level(lod))[ch], 0.0), 2.2);
             } else {
-                transmitted[ch] = environmentMap.sample(baseColorSampler, T)[ch];
+                transmitted[ch] = environmentMap.sample(environmentSampler, T)[ch];
             }
         }
 
@@ -1695,7 +1594,11 @@ fragment float4 fragmentMain_textured(
     finalColor = linearToSRGBFast(finalColor);
 
     // glTF spec: alphaMode OPAQUE (0) and MASK (1) must render fully opaque
-    // -- see fragmentMain_flat's identical fix for why this matters.
+    // -- alpha is ignored (OPAQUE) or only used for the cutoff test already
+    // applied (MASK); only BLEND (2) actually blends by baseColor.a. Without
+    // this, a consumer that composites this renderer's output as a textured
+    // 2D image can see an "opaque" material show through as transparent
+    // wherever its albedo texture's alpha channel isn't a clean 1.0.
     float outAlpha = (mat.alphaMode < 1.5) ? 1.0 : baseColor.a;
     return float4(finalColor, outAlpha);
 }

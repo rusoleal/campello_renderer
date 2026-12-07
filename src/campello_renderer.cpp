@@ -2579,7 +2579,11 @@ void Renderer::setScene(uint32_t index) {
         esd.addressModeV = GPU::WrapMode::clampToEdge;
         esd.addressModeW = GPU::WrapMode::clampToEdge;
         esd.magFilter    = GPU::FilterMode::fmLinear;
-        esd.minFilter    = GPU::FilterMode::fmLinear;
+        // Linear between mip levels, as Metal's PBR shader samples the
+        // environment maps (its constexpr environmentSampler): a rough
+        // surface's reflection is blended between the prefiltered map's
+        // levels, not the nearest one, so every backend draws it the same.
+        esd.minFilter    = GPU::FilterMode::fmLinearMipmapLinear;
         // lodMinClamp/lodMaxClamp have no default member initializer (see
         // SamplerDescriptor's doc comment) — every other createSampler()
         // call site in this file sets them explicitly except this one,
@@ -4980,7 +4984,11 @@ void Renderer::createDefaultPipelines(systems::leal::campello_gpu::PixelFormat c
         };
         programs[kPbrProgram].wideLineFragment = "fragmentWideLine";
         programs[kPbrProgram].fragmentModule = shaderModule;
-        programs[kPbrProgram].fragmentEntries = {"fragmentMain_flat", "fragmentMain_textured", "fragmentMain_debug"};
+        // No flat variant: a plain material (no textures) is shaded by the
+        // full PBR shader, with the scene's lights and the environment, as on
+        // every other backend. fragmentMain_flat lit it with a fixed light
+        // and no IBL, so plain models looked different on Metal.
+        programs[kPbrProgram].fragmentEntries = {"", "fragmentMain_textured", "fragmentMain_debug"};
         meshRecipe.materialFeatureConstant = true;  // kMaterialFeatures (function constant 0)
         // The G-buffer (renderGBuffer()): the PBR vertex stages plus the
         // previous frame's position, one fragment shader, three targets.
@@ -6911,6 +6919,16 @@ void Renderer::createDefaultPipelines(systems::leal::campello_gpu::PixelFormat c
         // Also the morph delta fallback (a storage buffer on Vulkan).
         fallbackTangentBuffer = device->createBuffer(
             kFallbackTangentSize, kDeformBufferUsage, zeros.data());
+    }
+
+    // The IBL bake needs pipelineIblBake, made just above. setAsset() (the
+    // built-in environment) and setEnvironmentMap() bake at once, so called
+    // before this, as campello_fui does, their bake found no pipeline and
+    // returned: nothing baked, and every frame shaded with the raw
+    // environment and the BRDF LUT's placeholder (no reflections on WebGPU,
+    // a different light on each backend). Bake what's waiting now.
+    if (environmentMap && !brdfLutTexture && !prefilteredEnvironmentMap) {
+        bakeIblResources();
     }
 }
 
