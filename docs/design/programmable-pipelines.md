@@ -238,7 +238,7 @@ Each phase ships on its own, keeps the existing tests and image comparisons pass
 
 **PBR.** The existing `default.hlsl` compiles through Slang to Metal (60 KB), SPIR-V (valid) and WGSL with warnings only (implicit conversions, D3D registers without Vulkan bindings). Two things block using that output directly:
 - *Bindings.* Slang maps D3D registers to the same Metal indices (`t0` -> `texture(0)`, `b24` -> `buffer(24)`) and needs explicit `[[vk::binding]]` for Vulkan, but the three backends' bind group layouts differ today (Metal shared layout, Vulkan material/frame sets, DirectX combined group). Moving PBR needs one layout, declared once in the Slang source, that every backend's bind group layouts follow.
-- *Feature parity.* The three hand-written PBR copies have drifted (lean meshes and clip planes are Metal/Vulkan only; the debug and flat variants are Metal only). The port should start from the Metal shader and be judged by pixel-identical Metal images.
+- *Feature parity.* The three hand-written PBR copies have drifted (lean meshes and clip planes are Metal/Vulkan only; the debug variant is Metal only; Metal's flat variant was removed in 0.48.1 for parity). The port should start from the Metal shader and be judged by pixel-identical Metal images.
 
 **WebGPU.** The PBR fragment shader in WGSL declares 21 textures (limit 16), confirming the feature-set split.
 

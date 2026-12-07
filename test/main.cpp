@@ -2492,10 +2492,11 @@ TEST_F(OffscreenRenderTest, ECSPathRendersToOffscreen) {
     }
     EXPECT_TRUE(foundBlue) << "No blue clear pixels found";
 
-    // Verify some non-blue pixels exist (the triangle).
+    // Verify some pixels aren't the clear colour (the triangle: light grey
+    // under the environment's light, so its blue can be over 200 too).
     bool foundNonBlue = false;
     for (size_t i = 0; i < pixels.size(); i += 4) {
-        if (pixels[i+2] < 200) {
+        if (pixels[i] > 50 || pixels[i+1] > 50 || pixels[i+2] < 200) {
             foundNonBlue = true;
             break;
         }
@@ -9916,4 +9917,112 @@ TEST_F(OffscreenRenderTest, EachTextureUsesItsOwnTextureTransform) {
     // Roughness is the green channel (1 on the right half), occlusion the red (0 there).
     EXPECT_GT(leftHalf(ViewMode::roughness)[0], 200) << "roughness 1, not 0.04";
     EXPECT_LT(leftHalf(ViewMode::occlusion)[0], 40) << "occlusion 0, not 1";
+}
+
+// The environment's light (IBL) on a plain material, per normal direction.
+TEST_F(OffscreenRenderTest, PlainMaterialsTakeTheBakedEnvironmentLight) {
+    if (!device) GTEST_SKIP() << "No GPU device available";
+    namespace VM = systems::leal::vector_math;
+    const char* bufs[][2] = {
+        {"up", "AAAAvwAAAL8AAAAAAAAAPwAAAL8AAAAAAAAAAAAAAD8AAAAAAAAAAM3MTD+amRk/AAAAAM3MTD+amRk/AAAAAM3MTD+amRk/AAABAAIA"},
+        {"side", "AAAAvwAAAL8AAAAAAAAAPwAAAL8AAAAAAAAAAAAAAD8AAAAAzcxMPwAAAACamRk/zcxMPwAAAACamRk/zcxMPwAAAACamRk/AAABAAIA"},
+        {"toward", "AAAAvwAAAL8AAAAAAAAAPwAAAL8AAAAAAAAAAAAAAD8AAAAAAAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAABAAIA"},
+        {"down", "AAAAvwAAAL8AAAAAAAAAPwAAAL8AAAAAAAAAAAAAAD8AAAAAAAAAAM3MTL+amRk/AAAAAM3MTL+amRk/AAAAAM3MTL+amRk/AAABAAIA"},
+    };
+    const std::string base = "AAAAvwAAAL8AAAAAAAAAPwAAAL8AAAAAAAAAAAAAAD8AAAAAAAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAABAAIA";
+    auto cols = [](const VM::Matrix4<double>& m, float out[16]) {
+        for (int r = 0; r < 4; ++r) for (int c = 0; c < 4; ++c) out[c * 4 + r] = (float)m.data[r * 4 + c];
+    };
+    float v[16], pr[16];
+    cols(VM::Matrix4<double>::lookAt(VM::Vector3<double>(0, 0, 3), VM::Vector3<double>(0, 0, 0), VM::Vector3<double>(0, 1, 0)), v);
+    cols(VM::Matrix4<double>::perspective(0.6, 1.0, 0.1, 10.0), pr);
+    // The environment's light alone on a white plastic, per normal: the
+    // diffuse irradiance convolved from the faces (up mostly blue, side
+    // mostly red...), the same on every backend (within lavapipe's rounding).
+    // Unbaked, it was each face's raw colour (up 140 139 250 on Metal), and
+    // Metal had no environment light at all on plain materials.
+    struct Expected { int r, g, b; };
+    const Expected expected[4] = {{171, 170, 213}, {230, 170, 168}, {218, 218, 199}, {230, 230, 143}};
+    {
+        int n = 0;
+        for (auto& b : bufs) {
+            const Expected want = expected[n++];
+            char json[2048];
+            snprintf(json, sizeof(json), kGltfLitTriangleTemplate, 0.0f, 1.0f);
+            std::string s(json);
+            s.replace(s.find(base), base.size(), b[1]);
+            renderer = std::make_unique<systems::leal::campello_renderer::Renderer>(device);
+            auto asset = GLTF::loadGLTF(s, kNoOpLoader);
+            ASSERT_NE(asset, nullptr);
+            renderer->setAsset(asset);
+            // Set before the pipelines exist, as campello_fui does: the bake
+            // has to wait for createDefaultPipelines().
+            {
+                namespace GPU = systems::leal::campello_gpu;
+                auto cube = device->createTexture(GPU::TextureType::ttCube, GPU::PixelFormat::rgba8unorm, 1, 1, 1, 1, 1,
+                    (GPU::TextureUsage)((uint32_t)GPU::TextureUsage::textureBinding | (uint32_t)GPU::TextureUsage::copyDst));
+                const uint8_t faces[24] = {255,0,0,255, 0,255,0,255, 0,0,255,255, 255,255,0,255, 255,255,255,255, 0,0,0,255};
+                std::vector<uint8_t> padded(6 * 256, 0);
+                for (int f = 0; f < 6; ++f) std::memcpy(padded.data() + f * 256, faces + f * 4, 4);
+                auto staging = device->createBuffer(padded.size(), GPU::BufferUsage::copySrc);
+                staging->upload(0, padded.size(), padded.data());
+                auto enc = device->createCommandEncoder();
+                for (int f = 0; f < 6; ++f) enc->copyBufferToTexture(staging, f * 256, 256, cube, 0, f);
+                auto fence = device->createFence();
+                device->submit(enc->finish(), fence);
+                fence->wait();
+                renderer->setEnvironmentMap(cube);
+            }
+            renderer->resize(64, 64);
+            renderer->createDefaultPipelines(systems::leal::campello_gpu::PixelFormat::rgba8unorm);
+            renderer->setClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+            renderer->setSkyboxEnabled(false);
+            renderer->setIBLEnabled(true);
+            renderer->setDefaultLightEnabled(false);
+            renderer->setCameraMatrices(v, pr);
+            auto tex = makeOffscreenTexture(64, 64);
+            auto view = tex->createView(systems::leal::campello_gpu::PixelFormat::rgba8unorm, 1);
+            renderer->render(view);
+            auto px = readBackPixels(tex);
+            const size_t i = (34 * 64 + 32) * 4;
+            EXPECT_NEAR(px[i], want.r, 8) << b[0];
+            EXPECT_NEAR(px[i + 1], want.g, 8) << b[0];
+            EXPECT_NEAR(px[i + 2], want.b, 8) << b[0];
+        }
+    }
+}
+
+// The environment's reflection on a black plastic facing the camera (N.V = 1,
+// the BRDF LUT's edge): faint. Metal read the LUT with a repeating sampler,
+// so it blended in the N.V = 0 edge (a strong Fresnel reflection, 70 where
+// the other backends gave 5-10).
+TEST_F(OffscreenRenderTest, ASurfaceFacingTheCameraReflectsLittle) {
+    if (!device) GTEST_SKIP() << "No GPU device available";
+    namespace VM = systems::leal::vector_math;
+    char json[2048];
+    snprintf(json, sizeof(json), kGltfLitTriangleTemplate, 0.0f, 1.0f);
+    std::string s(json);
+    s.replace(s.find("[1, 1, 1, 1]"), 12, "[0, 0, 0, 1]");
+    auto asset = GLTF::loadGLTF(s, kNoOpLoader);
+    ASSERT_NE(asset, nullptr);
+    renderer->setAsset(asset);
+    renderer->resize(64, 64);
+    renderer->createDefaultPipelines(systems::leal::campello_gpu::PixelFormat::rgba8unorm);
+    renderer->setClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    renderer->setSkyboxEnabled(false);
+    renderer->setIBLEnabled(true);
+    renderer->setDefaultLightEnabled(false);
+    auto cols = [](const VM::Matrix4<double>& m, float out[16]) {
+        for (int r = 0; r < 4; ++r) for (int c = 0; c < 4; ++c) out[c * 4 + r] = (float)m.data[r * 4 + c];
+    };
+    float v[16], pr[16];
+    cols(VM::Matrix4<double>::lookAt(VM::Vector3<double>(0, 0, 3), VM::Vector3<double>(0, 0, 0), VM::Vector3<double>(0, 1, 0)), v);
+    cols(VM::Matrix4<double>::perspective(0.6, 1.0, 0.1, 10.0), pr);
+    renderer->setCameraMatrices(v, pr);
+    auto tex = makeOffscreenTexture(64, 64);
+    auto view = tex->createView(systems::leal::campello_gpu::PixelFormat::rgba8unorm, 1);
+    renderer->render(view);
+    auto px = readBackPixels(tex);
+    const size_t i = (34 * 64 + 32) * 4;
+    for (int c = 0; c < 3; ++c) EXPECT_LT(px[i + c], 25) << "channel " << c;
 }
