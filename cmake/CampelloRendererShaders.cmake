@@ -42,7 +42,7 @@ function(campello_renderer_add_shader_program)
     set(out_dir "${CMAKE_CURRENT_BINARY_DIR}/campello_shaders")
     file(MAKE_DIRECTORY "${out_dir}")
     set(inc "${CAMPELLO_RENDERER_SHADER_INCLUDE_DIR}")
-    file(GLOB interface_headers "${inc}/campello_renderer/shaders/program_interface.*")
+    file(GLOB interface_headers "${inc}/campello_renderer/shaders/program_*")
     set(binaries "")
     set(embed_args "")
     set(dx_pixel_entry pixelMain)
@@ -196,10 +196,16 @@ function(campello_renderer_add_shader_program)
 
     # WGSL (WebGPU): compiled by the browser, embedded as text. A Slang
     # source already produced it above.
+    # WGSL has no #include: the embedding expands `#include "file"` lines,
+    # from the source's folder, else the interface headers
+    # ("campello_renderer/shaders/program_interface.wgsl"). The source's
+    # sibling .wgsl files and the interface headers are its dependencies.
     if(ARG_WGSL AND NOT use_slang)
         get_filename_component(wgsl_src "${ARG_WGSL}" ABSOLUTE)
-        list(APPEND binaries "${wgsl_src}")
-        list(APPEND embed_args "-DWGSL=${wgsl_src}")
+        get_filename_component(wgsl_dir "${wgsl_src}" DIRECTORY)
+        file(GLOB wgsl_siblings "${wgsl_dir}/*.wgsl")
+        list(APPEND binaries "${wgsl_src}" ${wgsl_siblings} ${interface_headers})
+        list(APPEND embed_args "-DWGSL=${wgsl_src}" "-DWGSL_INCLUDE_DIR=${inc}")
     endif()
 
     set(header "${out_dir}/${ARG_NAME}_shaders.h")
