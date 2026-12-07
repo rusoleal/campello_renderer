@@ -140,7 +140,7 @@ static const char *kGltfWithBasisuTexture = R"({
 // ---------------------------------------------------------------------------
 
 TEST(VersionTest, ReturnsExpectedVersion) {
-    EXPECT_EQ(systems::leal::campello_renderer::getVersion(), "0.47.2");
+    EXPECT_EQ(systems::leal::campello_renderer::getVersion(), "0.48.0");
 }
 
 TEST(VersionTest, VersionIsNonEmpty) {
