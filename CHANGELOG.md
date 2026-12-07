@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.48.0] - 2026-12-07
+
 ### Added
 - **App programs get their parameters and deform meshes on Vulkan and WebGPU**, as on Metal. On those backends, `setProgramParameters()` reached no shader, and an app program's vertex stage couldn't skin or morph. Programs like campello_fui's model looks couldn't be ported, and a deforming program's stage was never picked for meshes that don't deform.
   - **Parameters.** Vulkan: push constants, both stages (`CAMPELLO_PROGRAM_PARAMETERS` in `program_interface.glsl`); every descriptor set was taken. WebGPU: a uniform at group 2 binding 2, beside the transforms, both stages (an app program's own group 2 layout); every bind group was taken too. Zeros for a program without parameters.
