@@ -1501,6 +1501,27 @@ float2 iblIntegrateBRDF(float NdotV, float roughness) {
 
 // GGX-importance-sampled prefiltered specular radiance for direction N at the given
 // roughness — Karis's split-sum "pre-filtered environment map" half.
+// Filtered importance sampling (GPU Gems 3, ch. 20; as Unreal and Filament):
+// each sample reads the source's mip whose texels cover about the solid angle
+// the sample stands for (1 / (count * pdf)), plus one level, so a few samples
+// integrate what 512 (reflections) or 16384 (diffuse) mip-0 reads did, and
+// with less noise. Without a mip chain (an app's cube with one level) the
+// bake keeps the old counts.
+uint iblSourceLevels() {
+    uint w, h, levels;
+    iblSrcEnvMap.GetDimensions(0, w, h, levels);
+    return levels;
+}
+
+float iblSourceLod(float pdf, uint count) {
+    uint w, h, levels;
+    iblSrcEnvMap.GetDimensions(0, w, h, levels);
+    float size = float(w);
+    float saTexel = 4.0 * PI / (6.0 * size * size);
+    float saSample = 1.0 / (float(count) * pdf + 0.0001);
+    return clamp(0.5 * log2(saSample / saTexel) + 1.0, 0.0, float(levels) - 1.0);
+}
+
 float3 iblPrefilterEnvironment(float3 N, float roughness) {
     // At roughness ~0 the GGX lobe collapses to a delta function, so importance sampling
     // has already converged to the exact answer: a single direct sample.
@@ -1513,7 +1534,7 @@ float3 iblPrefilterEnvironment(float3 N, float roughness) {
     float totalWeight = 0.0;
     // This is a one-time bake, not a per-frame cost, so a high sample count is affordable —
     // see shaders/vulkan/ibl_bake.frag's header comment for why 512.
-    const uint SAMPLE_COUNT = 512u;
+    const uint SAMPLE_COUNT = iblSourceLevels() > 1u ? 64u : 512u;
     for (uint i = 0u; i < SAMPLE_COUNT; ++i) {
         float2 xi = iblHammersley(i, SAMPLE_COUNT);
         float3 H = iblImportanceSampleGGX(xi, N, roughness);
@@ -1522,7 +1543,12 @@ float3 iblPrefilterEnvironment(float3 N, float roughness) {
         if (NdotL > 0.0) {
             // Explicit mip 0 — see shaders/vulkan/ibl_bake.frag's header comment for why
             // implicit derivative-based LOD selection is wrong for Monte Carlo directions.
-            prefilteredColor += iblSrcEnvMap.SampleLevel(iblSrcEnvSampler, L, 0.0).rgb * NdotL;
+            // pdf of L: D(H) * N.H / (4 V.H), with V = N.
+            float NdotH = max(dot(N, H), 0.0);
+            float a2 = roughness * roughness * roughness * roughness;
+            float d = NdotH * NdotH * (a2 - 1.0) + 1.0;
+            float pdf = a2 / (PI * d * d) * 0.25;
+            prefilteredColor += iblSrcEnvMap.SampleLevel(iblSrcEnvSampler, L, iblSourceLod(pdf, SAMPLE_COUNT)).rgb * NdotL;
             totalWeight += NdotL;
         }
     }
@@ -1537,7 +1563,7 @@ float3 iblConvolveIrradiance(float3 N) {
     float3 bitangent = cross(N, tangent);
 
     float3 irradiance = float3(0.0, 0.0, 0.0);
-    const uint SAMPLE_COUNT = 16384u;
+    const uint SAMPLE_COUNT = iblSourceLevels() > 1u ? 1024u : 16384u;
     for (uint i = 0u; i < SAMPLE_COUNT; ++i) {
         float2 xi = iblHammersley(i, SAMPLE_COUNT);
         float phi = 2.0 * PI * xi.x;
@@ -1545,7 +1571,7 @@ float3 iblConvolveIrradiance(float3 N) {
         float sinTheta = sqrt(xi.y);
         float3 localDir = float3(sinTheta * cos(phi), sinTheta * sin(phi), cosTheta);
         float3 sampleDir = localDir.x * tangent + localDir.y * bitangent + localDir.z * N;
-        irradiance += iblSrcEnvMap.SampleLevel(iblSrcEnvSampler, sampleDir, 0.0).rgb;
+        irradiance += iblSrcEnvMap.SampleLevel(iblSrcEnvSampler, sampleDir, iblSourceLod(cosTheta / PI, SAMPLE_COUNT)).rgb;
     }
     return irradiance / float(SAMPLE_COUNT); // the average radiance (as glTF-Sample-Viewer): diffuse = albedo x it; with pi it was pi times too bright
 }

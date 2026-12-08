@@ -20,6 +20,7 @@
 #include <campello_gpu/descriptors/bind_group_descriptor.hpp>
 #include <campello_gpu/bind_group.hpp>
 #include <algorithm>
+#include <mutex>
 #include <limits>
 #include <bit>
 #include <chrono>
@@ -1826,7 +1827,8 @@ void Renderer::bakeIblResources() {
         iblBakeUniformBuffer->upload(0, slots.size(), slots.data());
     }
     // One command buffer per job (a face of one mip): the whole bake is
-    // ~370M environment samples, and as one command buffer it outlasted
+    // ~370M environment samples (before filtered importance sampling cut
+    // it about tenfold), and as one command buffer it outlasted
     // Apple GPUs' command buffer watchdog in the browser ("Caused GPU Hang
     // Error", device lost). Each job alone is a fraction of that.
     // Natively each job is also waited for before the next is submitted:
@@ -2540,7 +2542,7 @@ void Renderer::setScene(uint32_t index) {
     // so IBL reflections have real spatial/roughness variation out of the
     // box instead of a flat placeholder color.
     if (!environmentMap) {
-        environmentMap = createBuiltinDefaultEnvironmentMap();
+        if (!adoptSharedBuiltinEnvironment()) environmentMap = createBuiltinDefaultEnvironmentMap();
         environmentIsBuiltin = environmentMap != nullptr;
     }
 
@@ -2628,6 +2630,7 @@ void Renderer::setScene(uint32_t index) {
     // explicitly-loaded environments.
     if (!brdfLutTexture && !prefilteredEnvironmentMap) {
         bakeIblResources();
+        shareBuiltinEnvironment();
     }
 
     // Default instance matrix: identity matrix for non-instanced rendering.
@@ -6929,6 +6932,7 @@ void Renderer::createDefaultPipelines(systems::leal::campello_gpu::PixelFormat c
     // a different light on each backend). Bake what's waiting now.
     if (environmentMap && !brdfLutTexture && !prefilteredEnvironmentMap) {
         bakeIblResources();
+        shareBuiltinEnvironment();
     }
 }
 
@@ -9944,6 +9948,54 @@ Renderer::convertEquirectangularImageToCubemap(
 // source image imposes. Gives IBL real spatial variation (sky gradient, sun,
 // horizon detail) before the caller ever loads a real skybox.
 // ---------------------------------------------------------------------------
+namespace {
+    // The built-in environment and its bake per device and up axis. Weak:
+    // it lives as long as a renderer uses it, and never outlives the device.
+    struct SharedBuiltinEnvironment {
+        const void *device;
+        std::weak_ptr<systems::leal::campello_gpu::Device> deviceAlive;
+        Renderer::UpAxis upAxis;
+        std::weak_ptr<systems::leal::campello_gpu::Texture> environment, brdfLut, prefiltered, irradiance;
+    };
+    std::mutex sharedBuiltinEnvironmentsMutex;
+    std::vector<SharedBuiltinEnvironment> sharedBuiltinEnvironments;
+}
+
+bool Renderer::adoptSharedBuiltinEnvironment() {
+    std::lock_guard<std::mutex> lock(sharedBuiltinEnvironmentsMutex);
+    for (const auto &shared : sharedBuiltinEnvironments) {
+        if (shared.device != device.get() || shared.deviceAlive.expired() || shared.upAxis != environmentUpAxis) continue;
+        auto env = shared.environment.lock();
+        auto lut = shared.brdfLut.lock();
+        auto prefiltered = shared.prefiltered.lock();
+        auto irradiance = shared.irradiance.lock();
+        if (!env || !lut || !prefiltered || !irradiance) return false;
+        environmentMap = env;
+        brdfLutTexture = lut;
+        prefilteredEnvironmentMap = prefiltered;
+        irradianceEnvironmentMap = irradiance;
+        return true;
+    }
+    return false;
+}
+
+void Renderer::shareBuiltinEnvironment() {
+    if (!environmentIsBuiltin || !environmentMap || !brdfLutTexture || !prefilteredEnvironmentMap ||
+        !irradianceEnvironmentMap) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(sharedBuiltinEnvironmentsMutex);
+    sharedBuiltinEnvironments.erase(
+        std::remove_if(sharedBuiltinEnvironments.begin(), sharedBuiltinEnvironments.end(),
+                       [&](const SharedBuiltinEnvironment &shared) {
+                           return shared.deviceAlive.expired() || shared.environment.expired() ||
+                                  (shared.device == device.get() && shared.upAxis == environmentUpAxis);
+                       }),
+        sharedBuiltinEnvironments.end());
+    sharedBuiltinEnvironments.push_back({device.get(), device, environmentUpAxis, environmentMap, brdfLutTexture,
+                                         prefilteredEnvironmentMap, irradianceEnvironmentMap});
+}
+
 std::shared_ptr<systems::leal::campello_gpu::Texture>
 Renderer::createBuiltinDefaultEnvironmentMap()
 {

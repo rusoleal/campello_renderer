@@ -9992,6 +9992,41 @@ TEST_F(OffscreenRenderTest, PlainMaterialsTakeTheBakedEnvironmentLight) {
     }
 }
 
+// Renderers of one device share the built-in environment and its bake (the
+// costliest part of loading); a renderer's own environment isn't shared.
+TEST_F(OffscreenRenderTest, RenderersOfOneDeviceShareTheBuiltinEnvironment) {
+    if (!device) GTEST_SKIP() << "No GPU device available";
+    using systems::leal::campello_renderer::Renderer;
+    char json[2048];
+    snprintf(json, sizeof(json), kGltfLitTriangleTemplate, 0.0f, 1.0f);
+    auto make = [&] {
+        auto r = std::make_unique<Renderer>(device);
+        r->setAsset(GLTF::loadGLTF(std::string(json), kNoOpLoader));
+        r->resize(64, 64);
+        r->createDefaultPipelines(systems::leal::campello_gpu::PixelFormat::rgba8unorm);
+        return r;
+    };
+    auto first = make();
+    auto second = make();
+    ASSERT_NE(first->getEnvironmentMap(), nullptr);
+    EXPECT_EQ(first->getEnvironmentMap(), second->getEnvironmentMap());
+
+    // Still drawn by the second once the first is gone.
+    first.reset();
+    auto tex = makeOffscreenTexture(64, 64);
+    second->setSkyboxEnabled(false);
+    second->render(tex->createView(systems::leal::campello_gpu::PixelFormat::rgba8unorm, 1));
+    auto px = readBackPixels(tex);
+    const size_t i = (34 * 64 + 32) * 4;
+    EXPECT_GT(px[i] + px[i + 1] + px[i + 2], 30);
+
+    // Another up axis is another environment.
+    auto third = std::make_unique<Renderer>(device);
+    third->setEnvironmentUpAxis(Renderer::UpAxis::z);
+    third->setAsset(GLTF::loadGLTF(std::string(json), kNoOpLoader));
+    EXPECT_NE(third->getEnvironmentMap(), second->getEnvironmentMap());
+}
+
 // The environment's reflection on a black plastic facing the camera (N.V = 1,
 // the BRDF LUT's edge): faint. Metal read the LUT with a repeating sampler,
 // so it blended in the N.V = 0 edge (a strong Fresnel reflection, 70 where
