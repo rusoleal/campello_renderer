@@ -10061,3 +10061,38 @@ TEST_F(OffscreenRenderTest, ASurfaceFacingTheCameraReflectsLittle) {
     const size_t i = (34 * 64 + 32) * 4;
     for (int c = 0; c < 3; ++c) EXPECT_LT(px[i + c], 25) << "channel " << c;
 }
+
+// The built-in environment's light alone on a white plastic facing the
+// camera, for a first renderer and for a second one sharing its bake: the
+// same on every backend. On WebGPU the environment's mips stayed black
+// (campello_gpu made no mips for cubes there), and the bake, which reads
+// them, gave no light at all.
+TEST_F(OffscreenRenderTest, TheBuiltinEnvironmentLightsAPlainMaterial) {
+    if (!device) GTEST_SKIP() << "No GPU device available";
+    namespace VM = systems::leal::vector_math;
+    char json[2048];
+    snprintf(json, sizeof(json), kGltfLitTriangleTemplate, 0.0f, 1.0f);
+    auto cols = [](const VM::Matrix4<double>& m, float out[16]) {
+        for (int r = 0; r < 4; ++r) for (int c = 0; c < 4; ++c) out[c * 4 + r] = (float)m.data[r * 4 + c];
+    };
+    float v[16], pr[16];
+    cols(VM::Matrix4<double>::lookAt(VM::Vector3<double>(0, 0, 3), VM::Vector3<double>(0, 0, 0), VM::Vector3<double>(0, 1, 0)), v);
+    cols(VM::Matrix4<double>::perspective(0.6, 1.0, 0.1, 10.0), pr);
+    for (int n = 0; n < 2; ++n) {
+        auto r = std::make_unique<systems::leal::campello_renderer::Renderer>(device);
+        r->setAsset(GLTF::loadGLTF(std::string(json), kNoOpLoader));
+        r->resize(64, 64);
+        r->createDefaultPipelines(systems::leal::campello_gpu::PixelFormat::rgba8unorm);
+        r->setSkyboxEnabled(false);
+        r->setClearColor(0, 0, 0, 1);
+        r->setDefaultLightEnabled(false);
+        r->setCameraMatrices(v, pr);
+        auto tex = makeOffscreenTexture(64, 64);
+        r->render(tex->createView(systems::leal::campello_gpu::PixelFormat::rgba8unorm, 1));
+        auto px = readBackPixels(tex);
+        const size_t i = (34 * 64 + 32) * 4;
+        EXPECT_NEAR(px[i], 157, 8) << "renderer " << n;
+        EXPECT_NEAR(px[i + 1], 162, 8) << "renderer " << n;
+        EXPECT_NEAR(px[i + 2], 167, 8) << "renderer " << n;
+    }
+}

@@ -9364,6 +9364,45 @@ namespace {
     std::vector<uint16_t> halfPixelsFromFloat(const float *src, size_t count);
 }
 
+namespace {
+    // An environment cube from its six faces, staged one after the other
+    // (`stagedPerFace` bytes each, rows `pitch` apart), with its mip chain:
+    // the sky's roughness blur and the IBL bake (filtered importance
+    // sampling) read the mips. Render target: WebGPU and D3D12 draw them.
+    // Where they can't be generated (campello_gpu's WebGPU before 0.40.4
+    // did 2D textures only) they'd stay black and the bake would read black
+    // from them, so the cube gets one level, which the bake samples at full
+    // counts.
+    std::shared_ptr<systems::leal::campello_gpu::Texture> environmentCubeFromStaging(
+        const std::shared_ptr<systems::leal::campello_gpu::Device> &device,
+        systems::leal::campello_gpu::PixelFormat format, uint32_t width, uint32_t height, uint32_t mipLevels,
+        const std::shared_ptr<systems::leal::campello_gpu::Buffer> &staging, size_t stagedPerFace, uint64_t pitch) {
+        namespace GPU = systems::leal::campello_gpu;
+        auto build = [&](uint32_t levels, bool generate) -> std::shared_ptr<GPU::Texture> {
+            auto tex = device->createTexture(
+                GPU::TextureType::ttCube, format, width, height, 1, levels, 1,
+                (GPU::TextureUsage)(uint32_t(GPU::TextureUsage::textureBinding) |
+                                    uint32_t(GPU::TextureUsage::copyDst) |
+                                    uint32_t(GPU::TextureUsage::copySrc) |
+                                    uint32_t(GPU::TextureUsage::renderTarget)));
+            auto encoder = tex ? device->createCommandEncoder() : nullptr;
+            if (!encoder) return nullptr;
+            for (uint32_t face = 0; face < 6; ++face) {
+                encoder->copyBufferToTexture(staging, face * stagedPerFace, pitch, tex, 0, face);
+            }
+            const bool generated = generate && encoder->generateMipmaps(tex);
+            auto fence = device->createFence();
+            device->submit(encoder->finish(), fence);
+            if (fence) fence->wait();
+            return (generate && !generated) ? nullptr : tex;
+        };
+        if (mipLevels > 1) {
+            if (auto tex = build(mipLevels, true)) return tex;
+        }
+        return build(1, false);
+    }
+}
+
 std::shared_ptr<systems::leal::campello_gpu::Texture>
 Renderer::loadEnvironmentMap(
     const std::string &px, const std::string &nx,
@@ -9404,15 +9443,7 @@ Renderer::loadEnvironmentMap(
 
     // Full mip chain so roughness-based IBL sampling can select a blurred
     // level instead of always reading the sharpest (mip 0) reflection.
-    uint32_t mipLevels = 1 + (uint32_t)std::floor(std::log2((double)std::max(w, h)));
-
-    auto tex = device->createTexture(
-        GPU::TextureType::ttCube, fmt,
-        w, h, 1, mipLevels, 1,
-        (GPU::TextureUsage)(uint32_t(GPU::TextureUsage::textureBinding) |
-                            uint32_t(GPU::TextureUsage::copyDst) |
-                            uint32_t(GPU::TextureUsage::copySrc)));
-    if (!tex) return nullptr;
+    const uint32_t mipLevels = 1 + (uint32_t)std::floor(std::log2((double)std::max(w, h)));
 
     size_t bytesPerFace = toHalf ? faces[0]->getDataSize() / 2 : faces[0]->getDataSize();
     // Rows padded to 256 bytes: WebGPU's alignment for buffer to texture
@@ -9440,18 +9471,7 @@ Renderer::loadEnvironmentMap(
         staging->upload(i * stagedPerFace, stagedPerFace, padded.data());
     }
 
-    auto encoder = device->createCommandEncoder();
-    if (encoder) {
-        for (int i = 0; i < 6; ++i) {
-            encoder->copyBufferToTexture(staging, i * stagedPerFace, pitch, tex, 0, i);
-        }
-        encoder->generateMipmaps(tex);
-        auto fence = device->createFence();
-        device->submit(encoder->finish(), fence);
-        if (fence) fence->wait();
-    }
-
-    return tex;
+    return environmentCubeFromStaging(device, fmt, w, h, mipLevels, staging, stagedPerFace, pitch);
 }
 
 // ---------------------------------------------------------------------------
@@ -9877,55 +9897,24 @@ Renderer::createEnvironmentMap(const EnvironmentFaces &faces)
     if (fsize == 0 || faces.pixels.size() < bytesPerFace * 6) return nullptr;
     const GPU::PixelFormat fmt = faces.halfFloat ? GPU::PixelFormat::rgba16float : GPU::PixelFormat::rgba8unorm;
 
+    // Rows padded to 256 bytes (WebGPU's alignment for buffer to texture
+    // copies; faces under 64 texels have shorter rows).
+    const uint64_t bytesPerRow = uint64_t(fsize) * bytesPerPixel;
+    const uint64_t pitch = (bytesPerRow + 255) / 256 * 256;
+    const size_t stagedPerFace = static_cast<size_t>(pitch * fsize);
+    auto staging = device->createBuffer(stagedPerFace * 6, GPU::BufferUsage::copySrc);
+    if (!staging) return nullptr;
+    std::vector<uint8_t> padded(stagedPerFace);
+    for (int face = 0; face < 6; ++face) {
+        const uint8_t* src = faces.pixels.data() + size_t(face) * bytesPerFace;
+        for (uint32_t row = 0; row < fsize; ++row) std::memcpy(padded.data() + row * pitch, src + row * bytesPerRow, bytesPerRow);
+        staging->upload(face * stagedPerFace, stagedPerFace, padded.data());
+    }
+
     // Full mip chain so roughness-based IBL sampling can select a blurred
     // level instead of always reading the sharpest (mip 0) reflection.
-    uint32_t mipLevels = 1 + (uint32_t)std::floor(std::log2((double)fsize));
-
-    auto tex = device->createTexture(
-        GPU::TextureType::ttCube, fmt,
-        fsize, fsize, 1, mipLevels, 1,
-        (GPU::TextureUsage)(uint32_t(GPU::TextureUsage::textureBinding) |
-                            uint32_t(GPU::TextureUsage::copyDst) |
-                            uint32_t(GPU::TextureUsage::copySrc)));
-    if (!tex) return nullptr;
-
-    for (int face = 0; face < 6; ++face) {
-        // Upload this face to the GPU cubemap.
-        auto encoder = device->createCommandEncoder();
-        if (encoder) {
-            // Rows padded to 256 bytes (WebGPU's alignment for buffer to
-            // texture copies; faces under 64 texels have shorter rows).
-            const uint64_t bytesPerRow = uint64_t(fsize) * bytesPerPixel;
-            const uint64_t pitch = (bytesPerRow + 255) / 256 * 256;
-            auto staging = device->createBuffer(pitch * fsize, GPU::BufferUsage::copySrc);
-            if (staging) {
-                const uint8_t* src = faces.pixels.data() + size_t(face) * bytesPerFace;
-                if (pitch == bytesPerRow) {
-                    staging->upload(0, bytesPerFace, const_cast<uint8_t *>(src));
-                } else {
-                    std::vector<uint8_t> padded(pitch * fsize);
-                    for (uint32_t row = 0; row < fsize; ++row) std::memcpy(padded.data() + row * pitch, src + row * bytesPerRow, bytesPerRow);
-                    staging->upload(0, padded.size(), padded.data());
-                }
-                encoder->copyBufferToTexture(staging, 0, pitch, tex, 0, face);
-                auto fence = device->createFence();
-                device->submit(encoder->finish(), fence);
-                if (fence) fence->wait();
-            }
-        }
-    }
-
-    // Generate the mip chain now that all 6 faces are uploaded, so
-    // roughness-based IBL sampling can select a blurred level.
-    auto mipEncoder = device->createCommandEncoder();
-    if (mipEncoder) {
-        mipEncoder->generateMipmaps(tex);
-        auto fence = device->createFence();
-        device->submit(mipEncoder->finish(), fence);
-        if (fence) fence->wait();
-    }
-
-    return tex;
+    const uint32_t mipLevels = 1 + (uint32_t)std::floor(std::log2((double)fsize));
+    return environmentCubeFromStaging(device, fmt, fsize, fsize, mipLevels, staging, stagedPerFace, pitch);
 }
 
 std::shared_ptr<systems::leal::campello_gpu::Texture>
