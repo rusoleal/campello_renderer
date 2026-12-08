@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.48.1] - 2026-12-08
+
 ### Fixed
 - **The environment's light (IBL) is baked when `setAsset()` or `setEnvironmentMap()` comes before `createDefaultPipelines()`**, as in campello_fui. The bake needs the pipelines, so it returned without baking and was never retried. Every backend then shaded with the raw environment and the BRDF LUT's placeholder: a different light on each, and no reflections on WebGPU. `createDefaultPipelines()` now bakes what's waiting. Test: `PlainMaterialsTakeTheBakedEnvironmentLight`.
 - **Plain materials look the same on Metal as on Vulkan and WebGPU.** Metal shaded non-metal materials without textures with `fragmentMain_flat`: a fixed light, a 0.25 ambient, no environment, no scene lights. They now take the full PBR shader, like every other material and every other backend; the flat variant is gone. **This costs GPU time on Metal** for such materials, the same cost the other backends already paid: 4,900 cubes at 4K went from 6.4 to 13.4 ms a frame (`campello_renderer_bench gltf`, every material non-metal). `render(RenderScene)` never used the flat shader and is unchanged.
