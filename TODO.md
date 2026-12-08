@@ -325,6 +325,9 @@ structure cost, hybrid raster + rays, richer materials, camera effects.
         the other interface headers (with the effects themselves); ray traced passes shading
         app materials (today they see the GpuMaterial's PBR parameters); a pass hook between
         built-in passes
+  - [ ] DirectX app programs: rebuild a DXIL program when a header its HLSL includes changes
+        (dxc `-MF` writes only the depfile, with includes relative to the including file, so
+        it needs its own step; Metal's rule has `-MMD`)
   - [ ] Write the G-buffer from the main pass (multiple render targets) instead of a separate
         geometry pass, once a deferred or hybrid frame needs it every frame
   - [ ] Projection jitter support (TAA / upscalers): a jittered projection with unjittered motion

@@ -4719,6 +4719,32 @@ void Renderer::bindProgramParameters(const std::shared_ptr<systems::leal::campel
         webgpuProgramParametersBuffer = webgpuDefaultProgramParameters;
         return;
     }
+#elif CAMPELLO_RENDERER_DIRECTX
+    // Group 4: this frame's copy, or zeros for a program without parameters.
+    if (!directxProgramParametersBindGroupLayout) return;
+    const auto bindGroupFor = [&](const std::shared_ptr<GPU::Buffer>& buffer) {
+        auto it = directxProgramParametersGroups.find(buffer.get());
+        if (it == directxProgramParametersGroups.end() || it->second.first != buffer) {
+            GPU::BindGroupDescriptor desc{};
+            desc.layout = directxProgramParametersBindGroupLayout;
+            desc.entries = {{0, GPU::BufferBinding{buffer, 0, kProgramParametersMaxSize}}};
+            auto group = device->createBindGroup(desc, /*persistent=*/true);
+            if (!group) return;
+            it = directxProgramParametersGroups.insert_or_assign(buffer.get(), std::make_pair(buffer, group)).first;
+        }
+        rpe->setBindGroup(4, it->second.second);
+    };
+    if (found == programParameters.end()) {
+        if (!directxDefaultProgramParameters) {
+            directxDefaultProgramParameters = device->createBuffer(kProgramParametersMaxSize, GPU::BufferUsage::uniform);
+            if (directxDefaultProgramParameters) {
+                uint8_t zeros[kProgramParametersMaxSize] = {};
+                directxDefaultProgramParameters->upload(0, kProgramParametersMaxSize, zeros);
+            }
+        }
+        if (directxDefaultProgramParameters) bindGroupFor(directxDefaultProgramParameters);
+        return;
+    }
 #else
     if (!meshRecipe.rawBufferSlots) return;  // Metal, Vulkan and WebGPU, so far
     if (found == programParameters.end()) return;
@@ -4736,6 +4762,8 @@ void Renderer::bindProgramParameters(const std::shared_ptr<systems::leal::campel
     }
 #if CAMPELLO_RENDERER_WEBGPU
     webgpuProgramParametersBuffer = buffer;
+#elif CAMPELLO_RENDERER_DIRECTX
+    bindGroupFor(buffer);
 #else
     setVertexBufferIfChanged(rpe, kProgramParametersSlot, buffer, 0);
 #endif
@@ -6267,6 +6295,22 @@ void Renderer::createDefaultPipelines(systems::leal::campello_gpu::PixelFormat c
     if (skinBindGroupLayout && morphBindGroupLayout) {
         plDesc.bindGroupLayouts.push_back(skinBindGroupLayout);
         plDesc.bindGroupLayouts.push_back(morphBindGroupLayout);
+        // Group 4 (space 4): app programs' parameters (bindProgramParameters()).
+        if (!directxProgramParametersBindGroupLayout) {
+            GPU::BindGroupLayoutDescriptor parametersDesc{};
+            GPU::EntryObject e{};
+            e.binding    = 0;
+            e.visibility = GPU::ShaderStage::vertex | GPU::ShaderStage::fragment;
+            e.type       = GPU::EntryObjectType::buffer;
+            e.data.buffer.hasDinamicOffaset = false;
+            e.data.buffer.minBindingSize    = kProgramParametersMaxSize;
+            e.data.buffer.type              = GPU::EntryObjectBufferType::uniform;
+            parametersDesc.entries.push_back(e);
+            directxProgramParametersBindGroupLayout = device->createBindGroupLayout(parametersDesc);
+        }
+        if (directxProgramParametersBindGroupLayout) {
+            plDesc.bindGroupLayouts.push_back(directxProgramParametersBindGroupLayout);
+        }
     }
     directxPbrPipelineLayout = device->createPipelineLayout(plDesc);
 

@@ -21,3 +21,11 @@
     ((input).campelloMvp0 * (p).x + (input).campelloMvp1 * (p).y + (input).campelloMvp2 * (p).z + (input).campelloMvp3)
 #define CAMPELLO_WORLD(input, p) \
     ((input).campelloModel0 * (p).x + (input).campelloModel1 * (p).y + (input).campelloModel2 * (p).z + (input).campelloModel3).xyz
+
+// App data from Renderer::setProgramParameters(): a constant buffer in
+// register space 4 (bind group 4 of the mesh pipeline layout), read by both
+// stages, at most Renderer::kProgramParametersMaxSize (256) bytes, with HLSL
+// constant-buffer packing (a float4 at each 16 bytes, as Metal's float4).
+// Declare it the same in both stages:
+//   CAMPELLO_PROGRAM_PARAMETERS(Parameters) { float4 color; };
+#define CAMPELLO_PROGRAM_PARAMETERS(name) cbuffer name : register(b0, space4)
