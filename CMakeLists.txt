@@ -108,7 +108,15 @@ endif()
 # ---------------------------------------------------------------------------
 # Metal shader compilation (Apple platforms only)
 # ---------------------------------------------------------------------------
-if(APPLE)
+# The compiled shaders are committed (src/shaders/metal_*.h). Rebuilt here
+# when default.metal changes, only where this is the top-level project: built
+# as a dependency (FetchContent), a fresh checkout's file times could make the
+# header look older than its source, and the rebuild (metallib output isn't
+# byte-for-byte reproducible) changed the fetched checkout, which then
+# couldn't move to a new tag: a consumer's pin bump silently kept the old
+# version.
+option(CAMPELLO_RENDERER_BUILD_METAL_SHADERS "Rebuild src/shaders/metal_default.h when the Metal shaders change" ${PROJECT_IS_TOP_LEVEL})
+if(APPLE AND CAMPELLO_RENDERER_BUILD_METAL_SHADERS)
     set(METAL_SHADER_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/metal/default.metal)
     set(METAL_SHADER_HEADER ${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/metal_default.h)
     set(METAL_SHADER_SCRIPT ${CMAKE_CURRENT_SOURCE_DIR}/build_metal_shaders.sh)
