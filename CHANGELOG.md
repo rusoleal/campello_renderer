@@ -9,6 +9,7 @@
 
 ### Fixed
 - **Built as a dependency, the library no longer rewrites its own Metal shader headers.** The build regenerated `src/shaders/metal_default.h` whenever it looked older than `default.metal`, which a fresh checkout's file times can make it. The rebuilt bytes differ (metallib output isn't reproducible), so the fetched checkout changed, and FetchContent couldn't move it to a new tag: a consumer's pin bump silently kept the old version (campello_fui's iPad build stayed on 0.48.0). New option `CAMPELLO_RENDERER_BUILD_METAL_SHADERS`, on only when this is the top-level project; consumers use the committed headers.
+- **D3D12: environment cubes' faces are staged 512 bytes apart**, D3D12's placement alignment for copies from a buffer. A face whose rows didn't add up to a multiple of 512 was an invalid copy and stayed empty. Test `PlainMaterialsTakeTheBakedEnvironmentLight` staged its 1x1 faces 256 bytes apart and failed on D3D12 for the same reason; they're 512 apart now.
 
 ## [0.48.2] - 2026-12-08
 

@@ -9962,12 +9962,13 @@ TEST_F(OffscreenRenderTest, PlainMaterialsTakeTheBakedEnvironmentLight) {
                 auto cube = device->createTexture(GPU::TextureType::ttCube, GPU::PixelFormat::rgba8unorm, 1, 1, 1, 1, 1,
                     (GPU::TextureUsage)((uint32_t)GPU::TextureUsage::textureBinding | (uint32_t)GPU::TextureUsage::copyDst));
                 const uint8_t faces[24] = {255,0,0,255, 0,255,0,255, 0,0,255,255, 255,255,0,255, 255,255,255,255, 0,0,0,255};
-                std::vector<uint8_t> padded(6 * 256, 0);
-                for (int f = 0; f < 6; ++f) std::memcpy(padded.data() + f * 256, faces + f * 4, 4);
+                // Rows 256 bytes (WebGPU), faces 512 apart (D3D12's placement alignment).
+                std::vector<uint8_t> padded(6 * 512, 0);
+                for (int f = 0; f < 6; ++f) std::memcpy(padded.data() + f * 512, faces + f * 4, 4);
                 auto staging = device->createBuffer(padded.size(), GPU::BufferUsage::copySrc);
                 staging->upload(0, padded.size(), padded.data());
                 auto enc = device->createCommandEncoder();
-                for (int f = 0; f < 6; ++f) enc->copyBufferToTexture(staging, f * 256, 256, cube, 0, f);
+                for (int f = 0; f < 6; ++f) enc->copyBufferToTexture(staging, f * 512, 256, cube, 0, f);
                 auto fence = device->createFence();
                 device->submit(enc->finish(), fence);
                 fence->wait();

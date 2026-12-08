@@ -9495,7 +9495,9 @@ Renderer::loadEnvironmentMap(
     const uint64_t bytesPerRow = (h > 0) ? (bytesPerFace / h) : bytesPerFace;
     const uint64_t pitch = (bytesPerRow + 255) / 256 * 256;
     const uint64_t rows = h > 0 ? h : 1;
-    const size_t stagedPerFace = static_cast<size_t>(pitch * rows);
+    // Faces 512 bytes apart: D3D12's placement alignment for copies from a
+    // buffer (a small face's copies were invalid there, and it stayed empty).
+    const size_t stagedPerFace = static_cast<size_t>((pitch * rows + 511) / 512 * 512);
     auto staging = device->createBuffer(stagedPerFace * 6, GPU::BufferUsage::copySrc);
     if (!staging) return nullptr;
 
@@ -9945,7 +9947,7 @@ Renderer::createEnvironmentMap(const EnvironmentFaces &faces)
     // copies; faces under 64 texels have shorter rows).
     const uint64_t bytesPerRow = uint64_t(fsize) * bytesPerPixel;
     const uint64_t pitch = (bytesPerRow + 255) / 256 * 256;
-    const size_t stagedPerFace = static_cast<size_t>(pitch * fsize);
+    const size_t stagedPerFace = static_cast<size_t>((pitch * fsize + 511) / 512 * 512);  // D3D12: 512-byte placement
     auto staging = device->createBuffer(stagedPerFace * 6, GPU::BufferUsage::copySrc);
     if (!staging) return nullptr;
     std::vector<uint8_t> padded(stagedPerFace);
