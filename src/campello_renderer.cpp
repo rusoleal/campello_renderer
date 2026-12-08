@@ -4719,6 +4719,32 @@ void Renderer::bindProgramParameters(const std::shared_ptr<systems::leal::campel
         webgpuProgramParametersBuffer = webgpuDefaultProgramParameters;
         return;
     }
+#elif CAMPELLO_RENDERER_DIRECTX
+    // Group 4: this frame's copy, or zeros for a program without parameters.
+    if (!directxProgramParametersBindGroupLayout) return;
+    const auto bindGroupFor = [&](const std::shared_ptr<GPU::Buffer>& buffer) {
+        auto it = directxProgramParametersGroups.find(buffer.get());
+        if (it == directxProgramParametersGroups.end() || it->second.first != buffer) {
+            GPU::BindGroupDescriptor desc{};
+            desc.layout = directxProgramParametersBindGroupLayout;
+            desc.entries = {{0, GPU::BufferBinding{buffer, 0, kProgramParametersMaxSize}}};
+            auto group = device->createBindGroup(desc, /*persistent=*/true);
+            if (!group) return;
+            it = directxProgramParametersGroups.insert_or_assign(buffer.get(), std::make_pair(buffer, group)).first;
+        }
+        rpe->setBindGroup(4, it->second.second);
+    };
+    if (found == programParameters.end()) {
+        if (!directxDefaultProgramParameters) {
+            directxDefaultProgramParameters = device->createBuffer(kProgramParametersMaxSize, GPU::BufferUsage::uniform);
+            if (directxDefaultProgramParameters) {
+                uint8_t zeros[kProgramParametersMaxSize] = {};
+                directxDefaultProgramParameters->upload(0, kProgramParametersMaxSize, zeros);
+            }
+        }
+        if (directxDefaultProgramParameters) bindGroupFor(directxDefaultProgramParameters);
+        return;
+    }
 #else
     if (!meshRecipe.rawBufferSlots) return;  // Metal, Vulkan and WebGPU, so far
     if (found == programParameters.end()) return;
@@ -4736,6 +4762,8 @@ void Renderer::bindProgramParameters(const std::shared_ptr<systems::leal::campel
     }
 #if CAMPELLO_RENDERER_WEBGPU
     webgpuProgramParametersBuffer = buffer;
+#elif CAMPELLO_RENDERER_DIRECTX
+    bindGroupFor(buffer);
 #else
     setVertexBufferIfChanged(rpe, kProgramParametersSlot, buffer, 0);
 #endif
@@ -6267,6 +6295,22 @@ void Renderer::createDefaultPipelines(systems::leal::campello_gpu::PixelFormat c
     if (skinBindGroupLayout && morphBindGroupLayout) {
         plDesc.bindGroupLayouts.push_back(skinBindGroupLayout);
         plDesc.bindGroupLayouts.push_back(morphBindGroupLayout);
+        // Group 4 (space 4): app programs' parameters (bindProgramParameters()).
+        if (!directxProgramParametersBindGroupLayout) {
+            GPU::BindGroupLayoutDescriptor parametersDesc{};
+            GPU::EntryObject e{};
+            e.binding    = 0;
+            e.visibility = GPU::ShaderStage::vertex | GPU::ShaderStage::fragment;
+            e.type       = GPU::EntryObjectType::buffer;
+            e.data.buffer.hasDinamicOffaset = false;
+            e.data.buffer.minBindingSize    = kProgramParametersMaxSize;
+            e.data.buffer.type              = GPU::EntryObjectBufferType::uniform;
+            parametersDesc.entries.push_back(e);
+            directxProgramParametersBindGroupLayout = device->createBindGroupLayout(parametersDesc);
+        }
+        if (directxProgramParametersBindGroupLayout) {
+            plDesc.bindGroupLayouts.push_back(directxProgramParametersBindGroupLayout);
+        }
     }
     directxPbrPipelineLayout = device->createPipelineLayout(plDesc);
 
@@ -9451,7 +9495,9 @@ Renderer::loadEnvironmentMap(
     const uint64_t bytesPerRow = (h > 0) ? (bytesPerFace / h) : bytesPerFace;
     const uint64_t pitch = (bytesPerRow + 255) / 256 * 256;
     const uint64_t rows = h > 0 ? h : 1;
-    const size_t stagedPerFace = static_cast<size_t>(pitch * rows);
+    // Faces 512 bytes apart: D3D12's placement alignment for copies from a
+    // buffer (a small face's copies were invalid there, and it stayed empty).
+    const size_t stagedPerFace = static_cast<size_t>((pitch * rows + 511) / 512 * 512);
     auto staging = device->createBuffer(stagedPerFace * 6, GPU::BufferUsage::copySrc);
     if (!staging) return nullptr;
 
@@ -9901,7 +9947,7 @@ Renderer::createEnvironmentMap(const EnvironmentFaces &faces)
     // copies; faces under 64 texels have shorter rows).
     const uint64_t bytesPerRow = uint64_t(fsize) * bytesPerPixel;
     const uint64_t pitch = (bytesPerRow + 255) / 256 * 256;
-    const size_t stagedPerFace = static_cast<size_t>(pitch * fsize);
+    const size_t stagedPerFace = static_cast<size_t>((pitch * fsize + 511) / 512 * 512);  // D3D12: 512-byte placement
     auto staging = device->createBuffer(stagedPerFace * 6, GPU::BufferUsage::copySrc);
     if (!staging) return nullptr;
     std::vector<uint8_t> padded(stagedPerFace);

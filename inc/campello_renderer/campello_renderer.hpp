@@ -747,6 +747,18 @@ namespace systems::leal::campello_renderer {
         // D3D12, like Vulkan, needs an explicit PipelineLayout/root signature
         // (Metal needs neither).
         std::shared_ptr<systems::leal::campello_gpu::PipelineLayout> directxPbrPipelineLayout;
+        // DirectX: app programs' parameters (setProgramParameters()), a
+        // constant buffer in group 4 of directxPbrPipelineLayout (register
+        // space 4, CAMPELLO_PROGRAM_PARAMETERS in program_interface.hlsli).
+        // The built-in shaders don't declare it. A group per buffer (each
+        // program's copy per frame in flight, and the zeros for a program
+        // without parameters).
+        std::shared_ptr<systems::leal::campello_gpu::BindGroupLayout> directxProgramParametersBindGroupLayout;
+        std::shared_ptr<systems::leal::campello_gpu::Buffer> directxDefaultProgramParameters;
+        std::unordered_map<const systems::leal::campello_gpu::Buffer*,
+                           std::pair<std::shared_ptr<systems::leal::campello_gpu::Buffer>,
+                                     std::shared_ptr<systems::leal::campello_gpu::BindGroup>>>
+            directxProgramParametersGroups;
         std::shared_ptr<systems::leal::campello_gpu::PipelineLayout> directxFxaaPipelineLayout;
         std::shared_ptr<systems::leal::campello_gpu::PipelineLayout> directxTaaPipelineLayout;
         std::shared_ptr<systems::leal::campello_gpu::PipelineLayout> directxDownsamplePipelineLayout;
@@ -1729,7 +1741,8 @@ namespace systems::leal::campello_renderer {
         /// CAMPELLO_PROGRAM_PARAMETERS_BUFFER)]]. Vulkan: push constants, both
         /// stages (CAMPELLO_PROGRAM_PARAMETERS in program_interface.glsl).
         /// WebGPU: a uniform at group 2 binding 2, both stages
-        /// (program_interface.wgsl). Not yet on DirectX. Takes effect from
+        /// (program_interface.wgsl). DirectX: a constant buffer in register
+        /// space 4, both stages (program_interface.hlsli). Takes effect from
         /// the next render(); size 0 removes it. False when too big or for
         /// the built-in program.
         bool setProgramParameters(ProgramHandle program, const void* data, size_t size);
