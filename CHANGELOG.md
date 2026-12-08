@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.49.0] - 2026-12-08
+
 ### Added
 - **Program parameters and mesh deformation for app programs on DirectX**, as on Metal, Vulkan and WebGPU. Parameters: a constant buffer in register space 4 (group 4 of the mesh pipeline layout), both stages, up to 256 bytes; `CAMPELLO_PROGRAM_PARAMETERS(Name) { ... };` in `program_interface.hlsli`. Deformation: `program_deform.hlsli` gives `campello_deform()`, reading the joint palette (space 2) and morph targets (space 3) as `default.hlsl` does; its vertex index comes from `SV_VertexID`. `tint_deform` has an HLSL version, so the app-program tests run on Direct3D 12.
 
