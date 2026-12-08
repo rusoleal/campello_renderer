@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+- **WebGPU: the environment lights the scene again** (broken in 0.48.1). The faster bake reads the environment's mips, and on WebGPU they were black: campello_gpu made no mips for cubes there. campello_gpu 0.40.4 makes them (environment cubes are now render targets, as it needs). Where mips still can't be generated, the environment gets one level, which the bake samples at the old full counts instead of reading black. Both environment creators (`createEnvironmentMap()`, `loadEnvironmentMap()`) share it. Test: `TheBuiltinEnvironmentLightsAPlainMaterial` (the built-in environment's light, for a first and a sharing renderer; no test checked it on the web).
+- **campello_gpu v0.40.4** (WebGPU mips for cubes).
+
 ## [0.48.1] - 2026-12-08
 
 ### Fixed
