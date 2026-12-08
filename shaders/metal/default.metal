@@ -1935,6 +1935,19 @@ inline float2 iblIntegrateBRDF(float NdotV, float roughness) {
 
 // GGX-importance-sampled prefiltered specular radiance for direction N at the
 // given roughness — Karis's split-sum "pre-filtered environment map" half.
+// Filtered importance sampling (GPU Gems 3, ch. 20; as Unreal and Filament):
+// each sample reads the source's mip whose texels cover about the solid angle
+// the sample stands for (1 / (count * pdf)), plus one level, so a few samples
+// integrate what 512 (reflections) or 16384 (diffuse) mip-0 reads did, and
+// with less noise. Without a mip chain (an app's cube with one level) the
+// bake keeps the old counts.
+inline float iblSourceLod(float pdf, uint count, texturecube<float> srcEnvMap) {
+    const float size = float(srcEnvMap.get_width());
+    const float saTexel = 4.0 * M_PI_F / (6.0 * size * size);
+    const float saSample = 1.0 / (float(count) * pdf + 0.0001);
+    return clamp(0.5 * log2(saSample / saTexel) + 1.0, 0.0, float(srcEnvMap.get_num_mip_levels()) - 1.0);
+}
+
 inline float3 iblPrefilterEnvironment(float3 N, float roughness, texturecube<float> srcEnvMap, sampler srcEnvSampler) {
     // At roughness ~0 the GGX lobe collapses to a delta function (H = N for
     // every sample regardless of xi — see iblImportanceSampleGGX's cosTheta
@@ -1957,14 +1970,19 @@ inline float3 iblPrefilterEnvironment(float3 N, float roughness, texturecube<flo
     // one-time bake, not a per-frame cost, so a much higher sample count is
     // affordable, especially with the roughness~0 fast path above removing
     // the largest/most expensive mip from needing it at all.
-    const uint SAMPLE_COUNT = 512u;
+    const uint SAMPLE_COUNT = srcEnvMap.get_num_mip_levels() > 1 ? 64u : 512u;
     for (uint i = 0u; i < SAMPLE_COUNT; ++i) {
         float2 xi = iblHammersley(i, SAMPLE_COUNT);
         float3 H = iblImportanceSampleGGX(xi, N, roughness);
         float3 L = normalize(2.0 * dot(V, H) * H - V);
         float NdotL = max(dot(N, L), 0.0);
         if (NdotL > 0.0) {
-            prefilteredColor += srcEnvMap.sample(srcEnvSampler, L, level(0.0)).rgb * NdotL;
+            // pdf of L: D(H) * N.H / (4 V.H), with V = N.
+            const float NdotH = max(dot(N, H), 0.0);
+            const float a2 = roughness * roughness * roughness * roughness;
+            const float d = NdotH * NdotH * (a2 - 1.0) + 1.0;
+            const float pdf = a2 / (M_PI_F * d * d) * 0.25;
+            prefilteredColor += srcEnvMap.sample(srcEnvSampler, L, level(iblSourceLod(pdf, SAMPLE_COUNT, srcEnvMap))).rgb * NdotL;
             totalWeight += NdotL;
         }
     }
@@ -1992,7 +2010,7 @@ inline float3 iblConvolveIrradiance(float3 N, texturecube<float> srcEnvMap, samp
     float3 bitangent = cross(N, tangent);
 
     float3 irradiance = float3(0.0);
-    const uint SAMPLE_COUNT = 16384u;
+    const uint SAMPLE_COUNT = srcEnvMap.get_num_mip_levels() > 1 ? 1024u : 16384u;
     for (uint i = 0u; i < SAMPLE_COUNT; ++i) {
         float2 xi = iblHammersley(i, SAMPLE_COUNT);
         float phi = 2.0 * M_PI_F * xi.x;
@@ -2000,7 +2018,7 @@ inline float3 iblConvolveIrradiance(float3 N, texturecube<float> srcEnvMap, samp
         float sinTheta = sqrt(xi.y);
         float3 localDir = float3(sinTheta * cos(phi), sinTheta * sin(phi), cosTheta);
         float3 sampleDir = localDir.x * tangent + localDir.y * bitangent + localDir.z * N;
-        irradiance += srcEnvMap.sample(srcEnvSampler, sampleDir, level(0.0)).rgb;
+        irradiance += srcEnvMap.sample(srcEnvSampler, sampleDir, level(iblSourceLod(cosTheta / M_PI_F, SAMPLE_COUNT, srcEnvMap))).rgb;
     }
     return irradiance / float(SAMPLE_COUNT); // the average radiance (as glTF-Sample-Viewer): diffuse = albedo x it; with pi it was pi times too bright
 }

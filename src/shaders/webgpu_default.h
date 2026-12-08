@@ -1252,19 +1252,37 @@ fn iblIntegrateBRDF(NdotV: f32, roughness: f32) -> vec2f {
     return vec2f(A, B) / f32(count);
 }
 
+// Filtered importance sampling (GPU Gems 3, ch. 20; as Unreal and Filament):
+// each sample reads the source's mip whose texels cover about the solid angle
+// the sample stands for (1 / (count * pdf)), plus one level, so a few samples
+// integrate what 512 (reflections) or 16384 (diffuse) mip-0 reads did, and
+// with less noise. Without a mip chain (an app's cube with one level) the
+// bake keeps the old counts.
+fn iblSourceLod(pdf: f32, count: u32) -> f32 {
+    let size = f32(textureDimensions(srcEnvMap).x);
+    let saTexel = 4.0 * PI / (6.0 * size * size);
+    let saSample = 1.0 / (f32(count) * pdf + 0.0001);
+    return clamp(0.5 * log2(saSample / saTexel) + 1.0, 0.0, f32(textureNumLevels(srcEnvMap)) - 1.0);
+}
+
 fn iblPrefilterEnvironment(N: vec3f, roughness: f32) -> vec3f {
     if (roughness < 0.01) {
         return textureSampleLevel(srcEnvMap, srcEnvSampler, N, 0.0).rgb;
     }
     var color = vec3f(0.0);
     var weight = 0.0;
-    let count = 512u;
+    let count = select(512u, 64u, textureNumLevels(srcEnvMap) > 1u);
     for (var i = 0u; i < count; i++) {
         let H = iblImportanceSampleGGX(iblHammersley(i, count), N, roughness);
         let L = normalize(2.0 * dot(N, H) * H - N);
         let NdotL = max(dot(N, L), 0.0);
         if (NdotL > 0.0) {
-            color += textureSampleLevel(srcEnvMap, srcEnvSampler, L, 0.0).rgb * NdotL;
+            // pdf of L: D(H) * N.H / (4 V.H), with V = N.
+            let NdotH = max(dot(N, H), 0.0);
+            let a2 = roughness * roughness * roughness * roughness;
+            let d = NdotH * NdotH * (a2 - 1.0) + 1.0;
+            let pdf = a2 / (PI * d * d) * 0.25;
+            color += textureSampleLevel(srcEnvMap, srcEnvSampler, L, iblSourceLod(pdf, count)).rgb * NdotL;
             weight += NdotL;
         }
     }
@@ -1276,14 +1294,14 @@ fn iblConvolveIrradiance(N: vec3f) -> vec3f {
     let tangent = normalize(cross(up, N));
     let bitangent = cross(N, tangent);
     var irradiance = vec3f(0.0);
-    let count = 16384u;
+    let count = select(16384u, 1024u, textureNumLevels(srcEnvMap) > 1u);
     for (var i = 0u; i < count; i++) {
         let xi = iblHammersley(i, count);
         let phi = 2.0 * PI * xi.x;
         let cosTheta = sqrt(1.0 - xi.y);
         let sinTheta = sqrt(xi.y);
         let dir = sinTheta * cos(phi) * tangent + sinTheta * sin(phi) * bitangent + cosTheta * N;
-        irradiance += textureSampleLevel(srcEnvMap, srcEnvSampler, dir, 0.0).rgb;
+        irradiance += textureSampleLevel(srcEnvMap, srcEnvSampler, dir, iblSourceLod(cosTheta / PI, count)).rgb;
     }
     return irradiance / f32(count); // the average radiance (as glTF-Sample-Viewer): diffuse = albedo x it; with pi it was pi times too bright
 }

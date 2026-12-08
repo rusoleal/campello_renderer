@@ -786,6 +786,11 @@ namespace systems::leal::campello_renderer {
         // environmentMap. Called wherever environmentMap is (re)assigned
         // (Vulkan only for now — see checkpoint 2 of the PBR-parity plan).
         void bakeIblResources();
+        // The built-in environment and its bake, shared by the renderers of
+        // one device (same up axis): the bake is the costliest part of
+        // loading, and every renderer's is the same.
+        bool adoptSharedBuiltinEnvironment();
+        void shareBuiltinEnvironment();
 
         // Active shading / inspection mode.
         ViewMode viewMode = ViewMode::normal;

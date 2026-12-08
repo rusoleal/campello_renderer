@@ -8,7 +8,7 @@
 //   mode 0: BRDF LUT       — Karis split-sum (scale, bias) integral, indexed by
 //                             (NdotV, roughness). Environment-independent; baked once.
 //   mode 1: GGX prefilter  — one face of one mip level of the specular environment,
-//                             importance-sampled from the source (mip-0, unfiltered)
+//                             importance-sampled from the source (its mips: filtered
 //                             cubemap at this mip's roughness = mip / (mipCount-1).
 //   mode 2: Irradiance     — one face of the small diffuse irradiance cubemap,
 //                             cosine-weighted convolution of the source cubemap.
@@ -125,6 +125,19 @@ vec2 integrateBRDF(float NdotV, float roughness) {
 
 // GGX-importance-sampled prefiltered specular radiance for direction N at the
 // given roughness — Karis's split-sum "pre-filtered environment map" half.
+// Filtered importance sampling (GPU Gems 3, ch. 20; as Unreal and Filament):
+// each sample reads the source's mip whose texels cover about the solid angle
+// the sample stands for (1 / (count * pdf)), plus one level, so a few samples
+// integrate what 512 (reflections) or 16384 (diffuse) mip-0 reads did, and
+// with less noise. Without a mip chain (an app's cube with one level) the
+// bake keeps the old counts.
+float sourceLod(float pdf, uint count) {
+    float size = float(textureSize(samplerCube(srcEnvMap, srcEnvSampler), 0).x);
+    float saTexel = 4.0 * PI / (6.0 * size * size);
+    float saSample = 1.0 / (float(count) * pdf + 0.0001);
+    return clamp(0.5 * log2(saSample / saTexel) + 1.0, 0.0, float(textureQueryLevels(samplerCube(srcEnvMap, srcEnvSampler))) - 1.0);
+}
+
 vec3 prefilterEnvironment(vec3 N, float roughness) {
     // At roughness ~0 the GGX lobe collapses to a delta function (H = N for
     // every sample regardless of xi — see importanceSampleGGX's cosTheta
@@ -147,7 +160,7 @@ vec3 prefilterEnvironment(vec3 N, float roughness) {
     // one-time bake, not a per-frame cost, so a much higher sample count is
     // affordable, especially with the roughness~0 fast path above removing
     // the largest/most expensive mip from needing it at all.
-    const uint SAMPLE_COUNT = 512u;
+    const uint SAMPLE_COUNT = textureQueryLevels(samplerCube(srcEnvMap, srcEnvSampler)) > 1 ? 64u : 512u;
     for (uint i = 0u; i < SAMPLE_COUNT; ++i) {
         vec2 xi = hammersley(i, SAMPLE_COUNT);
         vec3 H = importanceSampleGGX(xi, N, roughness);
@@ -164,7 +177,12 @@ vec3 prefilterEnvironment(vec3 N, float roughness) {
             // are also box-filtered downsamples, so accidentally sampling
             // one blends in nearby-in-cube-space but wrong-in-direction
             // content).
-            prefilteredColor += textureLod(samplerCube(srcEnvMap, srcEnvSampler), L, 0.0).rgb * NdotL;
+            // pdf of L: D(H) * N.H / (4 V.H), with V = N.
+            float NdotH = max(dot(N, H), 0.0);
+            float a2 = roughness * roughness * roughness * roughness;
+            float d = NdotH * NdotH * (a2 - 1.0) + 1.0;
+            float pdf = a2 / (PI * d * d) * 0.25;
+            prefilteredColor += textureLod(samplerCube(srcEnvMap, srcEnvSampler), L, sourceLod(pdf, SAMPLE_COUNT)).rgb * NdotL;
             totalWeight += NdotL;
         }
     }
@@ -193,7 +211,7 @@ vec3 convolveIrradiance(vec3 N) {
     vec3 bitangent = cross(N, tangent);
 
     vec3 irradiance = vec3(0.0);
-    const uint SAMPLE_COUNT = 16384u;
+    const uint SAMPLE_COUNT = textureQueryLevels(samplerCube(srcEnvMap, srcEnvSampler)) > 1 ? 1024u : 16384u;
     for (uint i = 0u; i < SAMPLE_COUNT; ++i) {
         vec2 xi = hammersley(i, SAMPLE_COUNT);
         float phi = 2.0 * PI * xi.x;
@@ -201,7 +219,7 @@ vec3 convolveIrradiance(vec3 N) {
         float sinTheta = sqrt(xi.y);
         vec3 localDir = vec3(sinTheta * cos(phi), sinTheta * sin(phi), cosTheta);
         vec3 sampleDir = localDir.x * tangent + localDir.y * bitangent + localDir.z * N;
-        irradiance += textureLod(samplerCube(srcEnvMap, srcEnvSampler), sampleDir, 0.0).rgb;
+        irradiance += textureLod(samplerCube(srcEnvMap, srcEnvSampler), sampleDir, sourceLod(cosTheta / PI, SAMPLE_COUNT)).rgb;
     }
     return irradiance / float(SAMPLE_COUNT); // the average radiance (as glTF-Sample-Viewer): diffuse = albedo x it; with pi it was pi times too bright
 }
