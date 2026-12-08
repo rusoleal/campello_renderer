@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22.1)
 
-project(campello_renderer VERSION 0.48.2)
+project(campello_renderer VERSION 0.48.3)
 
 configure_file(src/campello_renderer_config.h.in campello_renderer_config.h)
 

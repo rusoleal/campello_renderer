@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.48.3] - 2026-12-08
+
 ### Fixed
 - **Built as a dependency, the library no longer rewrites its own Metal shader headers.** The build regenerated `src/shaders/metal_default.h` whenever it looked older than `default.metal`, which a fresh checkout's file times can make it. The rebuilt bytes differ (metallib output isn't reproducible), so the fetched checkout changed, and FetchContent couldn't move it to a new tag: a consumer's pin bump silently kept the old version (campello_fui's iPad build stayed on 0.48.0). New option `CAMPELLO_RENDERER_BUILD_METAL_SHADERS`, on only when this is the top-level project; consumers use the committed headers.
 
