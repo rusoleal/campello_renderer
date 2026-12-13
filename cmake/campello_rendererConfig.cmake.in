@@ -1,0 +1,18 @@
+@PACKAGE_INIT@
+
+# find_package(campello_renderer CONFIG): the target
+# campello_renderer::campello_renderer, and campello_renderer_add_shader_program()
+# (CampelloRendererShaders.cmake). ecs.hpp also needs campello_core's headers.
+
+include(CMakeFindDependencyMacro)
+# The versions this package was built against: same minor (0.x).
+find_dependency(campello_gpu @CAMPELLO_RENDERER_GPU_VERSION@...<@_cr_GPU_NEXT@ CONFIG)
+find_dependency(gltf @CAMPELLO_RENDERER_GLTF_VERSION@...<@_cr_GLTF_NEXT@ CONFIG)
+find_dependency(vector_math @CAMPELLO_RENDERER_VECTOR_MATH_VERSION@...<@_cr_VECTOR_MATH_NEXT@ CONFIG)
+
+include("${CMAKE_CURRENT_LIST_DIR}/campello_rendererTargets.cmake")
+
+set(CAMPELLO_RENDERER_SHADER_INCLUDE_DIR "@PACKAGE_CMAKE_INSTALL_INCLUDEDIR@" CACHE INTERNAL "")
+include("${CMAKE_CURRENT_LIST_DIR}/CampelloRendererShaders.cmake")
+
+check_required_components(campello_renderer)

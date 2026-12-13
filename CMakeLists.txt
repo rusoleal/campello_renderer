@@ -27,31 +27,28 @@ endif()
 
 message(STATUS ${PROJECT_NAME})
 
+# Packaging (see "Install" below and README.md). Dependencies come from an
+# installed package of the pinned minor version when there is one (else they
+# are fetched and built from source); `cmake --install` writes a package that
+# find_package(campello_renderer CONFIG) reads.
+option(CAMPELLO_RENDERER_USE_INSTALLED_DEPS "Use installed packages of the pinned dependency versions before fetching them" ON)
+option(CAMPELLO_RENDERER_INSTALL "Generate install rules and the find_package package" ${PROJECT_IS_TOP_LEVEL})
+include(GNUInstallDirs)
+
+# Public: their types are in campello_renderer's headers.
 include(${PROJECT_SOURCE_DIR}/dependencies/vector_math.cmake)
-set(DEPENDENCIES
-    ${DEPENDENCIES}
-    vector_math
-)
-
 include(${PROJECT_SOURCE_DIR}/dependencies/campello_gpu.cmake)
-set(DEPENDENCIES
-    ${DEPENDENCIES}
-    campello_gpu
-)
-
 include(${PROJECT_SOURCE_DIR}/dependencies/gltf.cmake)
 set(DEPENDENCIES
-    ${DEPENDENCIES}
-    gltf
+    campello_gpu::campello_gpu
+    gltf::gltf
+    vector_math::vector_math
 )
 
 include(${PROJECT_SOURCE_DIR}/dependencies/campello_procedural.cmake)
 
+# Private: used by the implementation only.
 include(${PROJECT_SOURCE_DIR}/dependencies/campello_image.cmake)
-set(DEPENDENCIES
-    ${DEPENDENCIES}
-    campello_image
-)
 
 # Web: static, linked into the app's own .wasm. A SHARED library here is a
 # side module the page must fetch and load at runtime (emsdk 7 builds one;
@@ -144,6 +141,8 @@ target_link_libraries(${PROJECT_NAME} PUBLIC
     ${DEPENDENCIES}
     ${PLATFORM_LIBS}
 )
+target_link_libraries(${PROJECT_NAME} PRIVATE campello_image::campello_image)
+add_library(campello_renderer::campello_renderer ALIAS ${PROJECT_NAME})
 
 # On iOS, ensure all shared-library dependencies advertise @rpath install names
 # so they can be embedded in an app bundle at @executable_path/Frameworks.
@@ -159,23 +158,17 @@ if(IOS)
 endif()
 
 target_include_directories(${PROJECT_NAME} PUBLIC
-                           "${PROJECT_BINARY_DIR}"
+                           $<BUILD_INTERFACE:${PROJECT_BINARY_DIR}>
                            # Public headers, so consumers don't have to add inc/ by hand
                            # (the include_directories(inc) above is directory-scoped).
                            $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/inc>
-                           $<INSTALL_INTERFACE:include>
+                           $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
                            )
 
 # Consumers compile and link with SIMD too (the link tells wasm-opt to accept it).
 if(EMSCRIPTEN AND CAMPELLO_RENDERER_WASM_SIMD)
     target_compile_options(${PROJECT_NAME} INTERFACE -msimd128)
     target_link_options(${PROJECT_NAME} INTERFACE -msimd128)
-endif()
-
-if(CAMPELLO_RENDERER_ECS_SUPPORT)
-    # ecs.hpp is header-only; consumers must have campello_core in their include path.
-    install(FILES inc/campello_renderer/ecs.hpp inc/campello_renderer/culling.hpp
-            DESTINATION include/campello_renderer)
 endif()
 
 if(APPLE AND NOT IOS)
@@ -238,6 +231,7 @@ if(CAMPELLO_RENDERER_BUILD_TEST)
     set_target_properties(${PROJECT_NAME}_test PROPERTIES UNITY_BUILD ON)
     target_link_libraries(${PROJECT_NAME}_test
         ${PROJECT_NAME}
+        campello_image::campello_image  # test/image_decoder.cpp; linked privately by the library
         gtest
     )
     # App shader program used by the program tests (registerProgram()).
@@ -299,4 +293,81 @@ if(CAMPELLO_RENDERER_BUILD_TEST)
             endif()
         endforeach()
     endif()
+endif()
+
+# ---------------------------------------------------------------------------
+# Install: `cmake --install <build>` writes the library, headers, the shader
+# program helpers and lib/cmake/campello_renderer, so that
+#
+#   find_package(campello_renderer 0.49 CONFIG REQUIRED)
+#   target_link_libraries(app PRIVATE campello_renderer::campello_renderer)
+#
+# links the prebuilt library instead of compiling it. campello_gpu, gltf and
+# vector_math (public dependencies) and campello_image (a shared library it
+# loads) are installed with it when this build fetched them, and Open Image
+# Denoise's libraries when the denoiser is on. campello_procedural is linked
+# in. Shared builds only (not the web, whose static library would also have
+# to export its private dependencies).
+# ---------------------------------------------------------------------------
+get_target_property(_cr_library_type ${PROJECT_NAME} TYPE)
+if(CAMPELLO_RENDERER_INSTALL AND NOT _cr_library_type STREQUAL "SHARED_LIBRARY")
+    message(STATUS "campello_renderer: ${_cr_library_type} on this platform, no install rules")
+elseif(CAMPELLO_RENDERER_INSTALL)
+    include(CMakePackageConfigHelpers)
+    set(_cr_cmake_dir ${CMAKE_INSTALL_LIBDIR}/cmake/campello_renderer)
+
+    # Installed, the library finds its dependencies next to it.
+    if(APPLE)
+        set_target_properties(${PROJECT_NAME} PROPERTIES INSTALL_RPATH "@loader_path")
+    elseif(UNIX)
+        set_target_properties(${PROJECT_NAME} PROPERTIES INSTALL_RPATH "$ORIGIN")
+    endif()
+
+    install(TARGETS ${PROJECT_NAME}
+        EXPORT campello_rendererTargets
+        LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+        ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+        RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+    # ecs.hpp and culling.hpp need campello_core (header-only) at compile time.
+    if(CAMPELLO_RENDERER_ECS_SUPPORT)
+        install(DIRECTORY inc/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+    else()
+        install(DIRECTORY inc/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
+            PATTERN "ecs.hpp" EXCLUDE PATTERN "culling.hpp" EXCLUDE)
+    endif()
+    install(FILES ${PROJECT_BINARY_DIR}/campello_renderer_config.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+    install(EXPORT campello_rendererTargets
+        FILE        campello_rendererTargets.cmake
+        NAMESPACE   campello_renderer::
+        DESTINATION ${_cr_cmake_dir})
+    install(FILES
+        cmake/CampelloRendererShaders.cmake
+        cmake/campello_embed_shaders.cmake
+        DESTINATION ${_cr_cmake_dir})
+    if(CAMPELLO_RENDERER_DENOISER AND OIDN_FOUND)
+        install(DIRECTORY ${CAMPELLO_RENDERER_DENOISER_LIBRARY_DIR}/
+            DESTINATION ${CMAKE_INSTALL_LIBDIR}
+            FILES_MATCHING PATTERN "*.dylib" PATTERN "*.so*" PATTERN "*.dll"
+            PATTERN "cmake" EXCLUDE)
+    endif()
+
+    # Upper bounds of the dependency versions the package accepts (next minor).
+    foreach(_cr_dep GPU GLTF VECTOR_MATH)
+        string(REGEX MATCH "^([0-9]+)\\.([0-9]+)" _cr_match "${CAMPELLO_RENDERER_${_cr_dep}_VERSION}")
+        math(EXPR _cr_minor "${CMAKE_MATCH_2} + 1")
+        set(_cr_${_cr_dep}_NEXT ${CMAKE_MATCH_1}.${_cr_minor})
+    endforeach()
+    configure_package_config_file(cmake/campello_rendererConfig.cmake.in
+        ${PROJECT_BINARY_DIR}/campello_rendererConfig.cmake
+        INSTALL_DESTINATION ${_cr_cmake_dir}
+        PATH_VARS CMAKE_INSTALL_INCLUDEDIR)
+    # 0.x: a minor release may break the API, so only the same minor matches.
+    write_basic_package_version_file(
+        ${PROJECT_BINARY_DIR}/campello_rendererConfigVersion.cmake
+        VERSION ${PROJECT_VERSION}
+        COMPATIBILITY SameMinorVersion)
+    install(FILES
+        ${PROJECT_BINARY_DIR}/campello_rendererConfig.cmake
+        ${PROJECT_BINARY_DIR}/campello_rendererConfigVersion.cmake
+        DESTINATION ${_cr_cmake_dir})
 endif()
