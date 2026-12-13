@@ -67,12 +67,38 @@ See `inc/campello_renderer/campello_renderer.hpp` for the full public API, and `
 
 ## Dependencies
 
-* [systems::leal::gltf](https://github.com/rusoleal/gltf) v0.13.0 — C++ glTF/GLB asset loader
-* [systems::leal::campello_gpu](https://github.com/rusoleal/campello_gpu) v0.40.1 — Low-level multiplatform GPU abstraction (Vulkan, Metal, DirectX 12)
-* [systems::leal::campello_image](https://github.com/rusoleal/campello_image) v0.11.1 — Image decoding (PNG, JPEG, WebP, HDR, OpenEXR) + GPU-compressed texture transcoding (Basis Universal / KTX2)
+* [systems::leal::gltf](https://github.com/rusoleal/gltf) v0.13.1 — C++ glTF/GLB asset loader
+* [systems::leal::campello_gpu](https://github.com/rusoleal/campello_gpu) v0.40.5 — Low-level multiplatform GPU abstraction (Vulkan, Metal, DirectX 12)
+* [systems::leal::campello_image](https://github.com/rusoleal/campello_image) v0.12.1 — Image decoding (PNG, JPEG, WebP, HDR, OpenEXR) + GPU-compressed texture transcoding (Basis Universal / KTX2); linked privately
 * [systems::leal::vector_math](https://github.com/rusoleal/vector_math) v0.7.0 — Vector/matrix/quaternion math, SIMD-accelerated
+* [campello_procedural](https://github.com/rusoleal/campello_procedural) v0.4.0 — procedural texture graphs; static, linked privately
 
-All dependencies are fetched automatically via CMake `FetchContent` — no manual setup required.
+Each comes from, in order: a target the parent project already defines, an
+installed package of the pinned minor version (`CAMPELLO_RENDERER_USE_INSTALLED_DEPS`,
+on; `CMAKE_DISABLE_FIND_PACKAGE_<Package>=ON` skips one), or CMake
+`FetchContent` at the pinned tag (`dependencies/*.cmake`): no manual setup required.
+
+### Consume prebuilt (find_package)
+
+Build and install once, then only link it:
+
+```bash
+cmake -S campello_renderer -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+cmake --install build --prefix ~/campello   # also campello_gpu, gltf, vector_math, campello_image (and OIDN on macOS)
+```
+
+```cmake
+# configure with -DCMAKE_PREFIX_PATH=~/campello
+find_package(campello_renderer 0.49 CONFIG REQUIRED)
+target_link_libraries(my_app PRIVATE campello_renderer::campello_renderer)
+# campello_renderer_add_shader_program() is defined too.
+```
+
+The package matches the same minor version only (0.x). Shared builds only
+(not the web). `CAMPELLO_RENDERER_INSTALL` (on when top level) turns the
+install rules off. `campello_renderer::campello_renderer` also names the
+target in source builds.
 
 ## Building
 

@@ -5,16 +5,16 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Project Overview
 
 `campello_renderer` (v0.49.0) is a C++20 shared library that provides a 3D rendering layer on top of custom dependencies:
-- **campello_gpu** (v0.40.1) — low-level multiplatform GPU abstraction (Vulkan, Metal, DirectX)
-- **gltf** (v0.13.0) — GLTF/GLB asset loader
+- **campello_gpu** (v0.40.5) — low-level multiplatform GPU abstraction (Vulkan, Metal, DirectX)
+- **gltf** (v0.13.1) — GLTF/GLB asset loader
 - **campello_procedural** (v0.4.0) — procedural texture graphs (MaterialX nodes, KHR_texture_procedurals), baked on the CPU
-- **campello_image** (v0.11.1) — image decoding (PNG, JPEG, WebP, HDR, OpenEXR)
+- **campello_image** (v0.12.1) — image decoding (PNG, JPEG, WebP, HDR, OpenEXR); linked privately
 
 The library is consumed as a CMake dependency and targets Android, macOS, iOS, Windows, and Linux. macOS is the primary development/test platform.
 
 ## Build System
 
-Dependencies are fetched automatically via `FetchContent` from GitHub (see `dependencies/`). The main build entry points:
+Each dependency is the parent project's target, else an installed package of the pinned minor (`cmake/CampelloRendererDeps.cmake`), else fetched via `FetchContent` from GitHub (see `dependencies/`; versions in `CAMPELLO_RENDERER_*_VERSION`). `cmake --install` writes a `find_package(campello_renderer)` package (shared builds). The main build entry points:
 
 ```bash
 # macOS (tests enabled) — Debug

@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Added
+- **Installable package.** `cmake --install` writes the library, headers, the shader program helpers and `lib/cmake/campello_renderer`, so an app can `find_package(campello_renderer CONFIG)` and link the prebuilt library instead of compiling it (README "Consume prebuilt"). campello_gpu, gltf, vector_math and campello_image are installed with it when the build fetched them, and Open Image Denoise's libraries when the denoiser is on; the installed library finds them next to itself (`@loader_path` / `$ORIGIN`). Shared builds only (not the web). New options `CAMPELLO_RENDERER_INSTALL` (on when top level) and `CAMPELLO_RENDERER_USE_INSTALLED_DEPS` (on).
+- **Installed dependencies are used before fetching**: each `dependencies/*.cmake` first looks for an installed package of the pinned version, up to the next minor (excluded).
+- **`campello_renderer::campello_renderer`**, the same name from source or from the package.
+
+### Changed
+- **campello_image is linked privately** (no public header uses it). Code that used it through campello_renderer links `campello_image::campello_image` itself (as the tests now do).
+- **campello_image 0.12.1** (was 0.11.1) and **gltf 0.13.1** (was 0.13.0): the releases with working `find_package` packages.
+- Dependencies are linked by their namespaced names (`campello_gpu::campello_gpu`, `gltf::gltf`, `vector_math::vector_math`, `campello_image::campello_image`). Installed headers go to `include/` (`CMAKE_INSTALL_INCLUDEDIR`); `CAMPELLO_RENDERER_ECS_SUPPORT=OFF` leaves `ecs.hpp` and `culling.hpp` out.
+
 ## [0.49.0] - 2026-12-08
 
 ### Added

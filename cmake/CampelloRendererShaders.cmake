@@ -29,7 +29,11 @@
 # and the interface headers.
 
 set(CAMPELLO_RENDERER_SHADER_CMAKE_DIR "${CMAKE_CURRENT_LIST_DIR}" CACHE INTERNAL "")
-set(CAMPELLO_RENDERER_SHADER_INCLUDE_DIR "${CMAKE_CURRENT_LIST_DIR}/../inc" CACHE INTERNAL "")
+# Interface headers: the source tree's inc/, or in an installed package the
+# include directory campello_rendererConfig.cmake sets before including this.
+if(EXISTS "${CMAKE_CURRENT_LIST_DIR}/../inc/campello_renderer")
+    set(CAMPELLO_RENDERER_SHADER_INCLUDE_DIR "${CMAKE_CURRENT_LIST_DIR}/../inc" CACHE INTERNAL "")
+endif()
 
 function(campello_renderer_add_shader_program)
     cmake_parse_arguments(ARG "" "TARGET;NAME;METAL;VULKAN_VERTEX;VULKAN_FRAGMENT;DIRECTX;SLANG;WGSL;VERTEX_READS" "" ${ARGN})
