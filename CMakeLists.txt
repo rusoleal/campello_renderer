@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22.1)
 
-project(campello_renderer VERSION 0.50.0)
+project(campello_renderer VERSION 0.51.0)
 
 configure_file(src/campello_renderer_config.h.in campello_renderer_config.h)
 
@@ -53,7 +53,11 @@ include(${PROJECT_SOURCE_DIR}/dependencies/campello_image.cmake)
 # Web: static, linked into the app's own .wasm. A SHARED library here is a
 # side module the page must fetch and load at runtime (emsdk 7 builds one;
 # older releases quietly built a static library).
-if(EMSCRIPTEN)
+# Elsewhere shared by default. An app can link every campello library
+# statically into its one binary: then set this OFF for each of them, or each
+# would carry its own copy.
+option(CAMPELLO_RENDERER_SHARED "Build campello_renderer as a shared library (OFF: static)" ON)
+if(EMSCRIPTEN OR NOT CAMPELLO_RENDERER_SHARED)
     set(_campello_renderer_library_type STATIC)
 else()
     set(_campello_renderer_library_type SHARED)
