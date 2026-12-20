@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## [0.52.0] - 2026-12-20
+
+### Changed
+- **gltf 0.14.0** (was 0.13.1), which adds `GLTF_SHARED`. With `CAMPELLO_RENDERER_SHARED` `OFF`, gltf is built static too (unless the parent sets `GLTF_SHARED` itself), so an app linking every library into its one binary no longer ships `libgltf` beside it.
+
+### Fixed
+- **gltf is always the pinned release.** `dependencies/gltf.cmake` built `/Users/rubenleal/Documents/GitHub/gltf` instead whenever that folder existed, whatever its version or state, in this repository and in every project that builds campello_renderer from source on that machine. A local checkout is now only used when asked for, with `-DFETCHCONTENT_SOURCE_DIR_EXTERN_GLTF=<checkout>`.
+
 ## [0.51.0] - 2026-12-20
 
 ### Added

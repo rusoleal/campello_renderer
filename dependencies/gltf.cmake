@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.5.0 FATAL_ERROR)
 set(CMAKE_POLICY_DEFAULT_CMP0077 NEW)
 
 include(${CMAKE_CURRENT_LIST_DIR}/../cmake/CampelloRendererDeps.cmake)
-set(CAMPELLO_RENDERER_GLTF_VERSION 0.13.1)
+set(CAMPELLO_RENDERER_GLTF_VERSION 0.14.0)
 
 # Skip if gltf target is already defined (e.g., by parent project)
 if(TARGET gltf OR TARGET gltf::gltf)
@@ -19,22 +19,23 @@ endif()
 
 include(FetchContent)
 
-# Use local gltf for rapid iteration, otherwise fetch from GitHub.
-set(GLTF_LOCAL_PATH "/Users/rubenleal/Documents/GitHub/gltf")
-
-if(EXISTS "${GLTF_LOCAL_PATH}/CMakeLists.txt")
-    message(STATUS "Using local gltf: ${GLTF_LOCAL_PATH}")
-    FetchContent_Declare(
-            extern_gltf
-            SOURCE_DIR ${GLTF_LOCAL_PATH}
-    )
+# The pinned release. A local checkout only when asked for, while working on
+# gltf: -DFETCHCONTENT_SOURCE_DIR_EXTERN_GLTF=<checkout>.
+if(FETCHCONTENT_SOURCE_DIR_EXTERN_GLTF)
+    message(STATUS "Using local gltf: ${FETCHCONTENT_SOURCE_DIR_EXTERN_GLTF}")
 else()
     message(STATUS "Fetching gltf v${CAMPELLO_RENDERER_GLTF_VERSION} from GitHub")
-    FetchContent_Declare(
-            extern_gltf
-            GIT_REPOSITORY https://github.com/rusoleal/gltf
-            GIT_TAG        v${CAMPELLO_RENDERER_GLTF_VERSION}
-    )
+endif()
+FetchContent_Declare(
+        extern_gltf
+        GIT_REPOSITORY https://github.com/rusoleal/gltf
+        GIT_TAG        v${CAMPELLO_RENDERER_GLTF_VERSION}
+)
+
+# A static campello_renderer links gltf in statically too (one binary, one
+# copy), unless the parent chose GLTF_SHARED itself.
+if(NOT DEFINED GLTF_SHARED AND DEFINED CAMPELLO_RENDERER_SHARED AND NOT CAMPELLO_RENDERER_SHARED)
+    set(GLTF_SHARED OFF)
 endif()
 
 if(NOT extern_gltf_POPULATED)
