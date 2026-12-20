@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.50.0] - 2026-12-20
+
 ### Added
 - **Installable package.** `cmake --install` writes the library, headers, the shader program helpers and `lib/cmake/campello_renderer`, so an app can `find_package(campello_renderer CONFIG)` and link the prebuilt library instead of compiling it (README "Consume prebuilt"). campello_gpu, gltf, vector_math and campello_image are installed with it when the build fetched them, and Open Image Denoise's libraries when the denoiser is on; the installed library finds them next to itself (`@loader_path` / `$ORIGIN`). Shared builds only (not the web). New options `CAMPELLO_RENDERER_INSTALL` (on when top level) and `CAMPELLO_RENDERER_USE_INSTALLED_DEPS` (on).
 - **Installed dependencies are used before fetching**: each `dependencies/*.cmake` first looks for an installed package of the pinned version, up to the next minor (excluded).
