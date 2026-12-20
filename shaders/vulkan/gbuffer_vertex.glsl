@@ -68,7 +68,10 @@ void main() {
     gl_Position.y = -gl_Position.y;  // Vulkan clip Y points down (default.vert)
 
     worldPos = (model * localPos).xyz;
-    vec3 N = normalize((model * (skin * vec4(morphedNormal, 0.0))).xyz);
+    // No NORMAL (a zero fallback): a zero frame, so the fragment stage uses the flat face normal (glTF).
+    vec3 worldN = (model * (skin * vec4(morphedNormal, 0.0))).xyz;
+    bool noNormal = dot(worldN, worldN) < 1e-12;
+    vec3 N = noNormal ? vec3(0.0) : normalize(worldN);
     vec3 T;
     if (length(tangent.xyz) < 0.001) {
         T = abs(N.y) < 0.999 ? normalize(cross(vec3(0.0, 1.0, 0.0), N)) : normalize(cross(vec3(1.0, 0.0, 0.0), N));
@@ -76,6 +79,7 @@ void main() {
         T = normalize((model * (skin * vec4(tangent.xyz, 0.0))).xyz);
         T = normalize(T - dot(T, N) * N);
     }
+    if (noNormal) T = vec3(0.0);
     worldNormal    = N;
     worldTangent   = T;
     worldBitangent = cross(N, T);

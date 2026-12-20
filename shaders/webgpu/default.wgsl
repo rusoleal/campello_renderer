@@ -215,7 +215,11 @@ fn pbrVertex(t: NodeTransforms, position: vec3f, normal: vec3f, tangent: vec4f, 
     var o: VertexOut;
     o.clipPosition = t.mvp * localPos;
     o.worldPos = (t.model * localPos).xyz;
-    let N = normalize((t.model * vec4f(normal, 0.0)).xyz);
+    // No NORMAL (a zero fallback): a zero frame, so the fragment stage uses the flat face normal (glTF).
+    let worldN = (t.model * vec4f(normal, 0.0)).xyz;
+    let noNormal = dot(worldN, worldN) < 1e-12;
+    var N = vec3f(0.0);
+    if (!noNormal) { N = normalize(worldN); }
     var T: vec3f;
     if (length(tangent.xyz) < 0.001) {
         if (abs(N.y) < 0.999) {
@@ -227,6 +231,7 @@ fn pbrVertex(t: NodeTransforms, position: vec3f, normal: vec3f, tangent: vec4f, 
         T = normalize((t.model * vec4f(tangent.xyz, 0.0)).xyz);
         T = normalize(T - dot(T, N) * N);
     }
+    if (noNormal) { T = vec3f(0.0); }
     o.worldNormal = N;
     o.worldTangent = T;
     o.worldBitangent = cross(N, T);

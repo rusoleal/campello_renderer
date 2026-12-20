@@ -79,7 +79,10 @@ void main() {
     vec4 worldPos4 = model * localPos;
     worldPos = worldPos4.xyz;
 
-    vec3 N = normalize((model * vec4(localNormal, 0.0)).xyz);
+    // No NORMAL (a zero fallback): a zero frame, so the fragment stage uses the flat face normal (glTF).
+    vec3 worldN = (model * vec4(localNormal, 0.0)).xyz;
+    bool noNormal = dot(worldN, worldN) < 1e-12;
+    vec3 N = noNormal ? vec3(0.0) : normalize(worldN);
 
     // Tangent frame: synthesize an arbitrary tangent orthogonal to N when the
     // mesh has no real TANGENT attribute (near-zero length), otherwise
@@ -97,6 +100,7 @@ void main() {
         T = normalize((model * vec4(localTangent, 0.0)).xyz);
         T = normalize(T - dot(T, N) * N);
     }
+    if (noNormal) T = vec3(0.0);
     vec3 B = cross(N, T);
 
     worldNormal    = N;
