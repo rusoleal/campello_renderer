@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## [0.51.0] - 2026-12-20
+
+### Added
+- **`CAMPELLO_RENDERER_SHARED`** (default `ON`, as before): `OFF` builds a static library on Android, macOS, iOS, Windows and Linux (the web was static already), with no install rules. For an app that links every campello library into its one binary: set it `OFF` together with `CAMPELLO_GPU_SHARED` and `CAMPELLO_IMAGE_SHARED`, or a shared library would carry its own copy of a static one.
+
+### Changed
+- **campello_gpu 0.46.0** and **campello_image 0.13.0**: their `CAMPELLO_GPU_SHARED` and `CAMPELLO_IMAGE_SHARED`. Nothing else changes.
+
 ## [0.50.0] - 2026-12-20
 
 ### Added

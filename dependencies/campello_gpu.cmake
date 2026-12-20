@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.5.0 FATAL_ERROR)
 set(CMAKE_POLICY_DEFAULT_CMP0077 NEW)
 
 include(${CMAKE_CURRENT_LIST_DIR}/../cmake/CampelloRendererDeps.cmake)
-set(CAMPELLO_RENDERER_GPU_VERSION 0.45.2)
+set(CAMPELLO_RENDERER_GPU_VERSION 0.46.0)
 
 # Skip if campello_gpu target is already defined (e.g., by parent project)
 if(TARGET campello_gpu OR TARGET campello_gpu::campello_gpu)
