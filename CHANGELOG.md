@@ -10,6 +10,7 @@
 ### Changed
 - **campello_image is linked privately** (no public header uses it). Code that used it through campello_renderer links `campello_image::campello_image` itself (as the tests now do).
 - **campello_image 0.12.1** (was 0.11.1) and **gltf 0.13.1** (was 0.13.0): the releases with working `find_package` packages.
+- **campello_gpu 0.45.2** (was 0.40.5). For this library: on the web each frame no longer leaks a timestamp query set and two buffers until garbage collection (an animated model turned the browser window black for a few seconds in the Campello glTF Viewer); on Direct3D 12 uploads no longer wait for the GPU and small per-frame buffers are reused; on Vulkan without dynamic rendering (most Android GPUs) framebuffers are reused.
 - Dependencies are linked by their namespaced names (`campello_gpu::campello_gpu`, `gltf::gltf`, `vector_math::vector_math`, `campello_image::campello_image`). Installed headers go to `include/` (`CMAKE_INSTALL_INCLUDEDIR`); `CAMPELLO_RENDERER_ECS_SUPPORT=OFF` leaves `ecs.hpp` and `culling.hpp` out.
 
 ### Fixed
