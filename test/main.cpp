@@ -10097,3 +10097,65 @@ TEST_F(OffscreenRenderTest, TheBuiltinEnvironmentLightsAPlainMaterial) {
         EXPECT_NEAR(px[i + 2], 167, 8) << "renderer " << n;
     }
 }
+
+// A triangle tilted within its own mesh, with its face normal as NORMAL
+// (accessor 1) or with no NORMAL (`%s` is the attributes).
+static const char *kGltfTiltedTriangleTemplate = R"({
+    "asset": {"version": "2.0"},
+    "scene": 0,
+    "scenes": [{"nodes": [0]}],
+    "nodes": [{"mesh": 0}],
+    "meshes": [{"primitives": [{"attributes": %s, "indices": 2, "material": 0}]}],
+    "materials": [{"pbrMetallicRoughness": {"baseColorFactor": [1, 1, 1, 1], "metallicFactor": 0, "roughnessFactor": 0.5}}],
+    "accessors": [
+        {"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3",
+         "max": [0.5, 0.5, 0.35], "min": [-0.5, -0.5, -0.35]},
+        {"bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC3"},
+        {"bufferView": 2, "componentType": 5123, "count": 3, "type": "SCALAR"}
+    ],
+    "bufferViews": [
+        {"buffer": 0, "byteOffset": 0, "byteLength": 36},
+        {"buffer": 0, "byteOffset": 36, "byteLength": 36},
+        {"buffer": 0, "byteOffset": 72, "byteLength": 6}
+    ],
+    "buffers": [{"uri": "data:application/octet-stream;base64,AAAAvwAAAL8zM7O+AAAAPwAAAL8zM7M+AAAAAAAAAD8AAAAAbs4SvwAAAAAvuVE/bs4SvwAAAAAvuVE/bs4SvwAAAAAvuVE/AAABAAIA", "byteLength": 78}]
+})";
+
+// glTF: a primitive without NORMAL is shaded with flat normals. The
+// renderer bound a fallback NORMAL of +Z instead, so such a mesh was lit with
+// one normal throughout: a hard light/dark line across a curved one where
+// that normal turned away from the camera, moving as the mesh or the camera
+// turned. A tilted triangle without NORMAL now looks the same as with its
+// face normal given.
+TEST_F(OffscreenRenderTest, AMeshWithoutNormalsIsShadedWithFlatNormals) {
+    if (!device) GTEST_SKIP() << "No GPU device available";
+    namespace VM = systems::leal::vector_math;
+    auto cols = [](const VM::Matrix4<double>& m, float out[16]) {
+        for (int r = 0; r < 4; ++r) for (int c = 0; c < 4; ++c) out[c * 4 + r] = (float)m.data[r * 4 + c];
+    };
+    float v[16], pr[16];
+    cols(VM::Matrix4<double>::lookAt(VM::Vector3<double>(0, 0, 3), VM::Vector3<double>(0, 0, 0), VM::Vector3<double>(0, 1, 0)), v);
+    cols(VM::Matrix4<double>::perspective(0.6, 1.0, 0.1, 10.0), pr);
+    auto draw = [&](const char* attributes) {
+        char json[2048];
+        snprintf(json, sizeof(json), kGltfTiltedTriangleTemplate, attributes);
+        auto r = std::make_unique<systems::leal::campello_renderer::Renderer>(device);
+        r->setAsset(GLTF::loadGLTF(std::string(json), kNoOpLoader));
+        r->resize(64, 64);
+        r->createDefaultPipelines(systems::leal::campello_gpu::PixelFormat::rgba8unorm);
+        r->setSkyboxEnabled(false);
+        r->setClearColor(0, 0, 0, 1);
+        r->setCameraMatrices(v, pr);
+        auto tex = makeOffscreenTexture(64, 64);
+        r->render(tex->createView(systems::leal::campello_gpu::PixelFormat::rgba8unorm, 1));
+        return readBackPixels(tex);
+    };
+    const auto withNormals = draw(R"({"POSITION": 0, "NORMAL": 1})");
+    const auto withoutNormals = draw(R"({"POSITION": 0})");
+    ASSERT_EQ(withNormals.size(), withoutNormals.size());
+    const size_t i = (34 * 64 + 32) * 4;
+    EXPECT_GT(withNormals[i] + withNormals[i + 1] + withNormals[i + 2], 30) << "the triangle is drawn and lit";
+    for (int c = 0; c < 3; ++c) {
+        EXPECT_NEAR(withoutNormals[i + c], withNormals[i + c], 3) << "channel " << c;
+    }
+}

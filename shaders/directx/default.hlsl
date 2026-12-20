@@ -431,7 +431,10 @@ PixelIn pbrVertex(VertexIn input, Columns skin, float3 position, float3 normal) 
 
     // Normal/tangent use w=0 (direction, not position), exactly like GLSL's
     // `(model * vec4(v, 0.0)).xyz`.
-    float3 N = normalize(transform(model, transform(skin, float4(normal, 0.0))).xyz);
+    // No NORMAL (a zero fallback): a zero frame, so the fragment stage uses the flat face normal (glTF).
+    const float3 worldN = transform(model, transform(skin, float4(normal, 0.0))).xyz;
+    const bool noNormal = dot(worldN, worldN) < 1e-12;
+    float3 N = noNormal ? float3(0.0, 0.0, 0.0) : normalize(worldN);
 
     // Tangent frame: synthesize an arbitrary tangent orthogonal to N when the mesh has no
     // real TANGENT attribute (near-zero length), otherwise transform the vertex tangent by
@@ -448,6 +451,7 @@ PixelIn pbrVertex(VertexIn input, Columns skin, float3 position, float3 normal) 
         T = normalize(transform(model, transform(skin, float4(input.tangent.xyz, 0.0))).xyz);
         T = normalize(T - dot(T, N) * N);
     }
+    if (noNormal) T = float3(0.0, 0.0, 0.0);
     float3 B = cross(N, T);
 
     output.worldNormal    = N;
@@ -2038,7 +2042,10 @@ GBufferPixelIn gbufferVertexCommon(GBufferVertexIn input, Columns skin, Columns 
     output.clipPosition = clip;  // D3D clip +Y is up, as the CPU matrices (see vertexMain)
 
     output.worldPos = transform(model, localPos).xyz;
-    float3 N = normalize(transform(model, transform(skin, float4(normal, 0.0))).xyz);
+    // No NORMAL (a zero fallback): a zero frame, so the fragment stage uses the flat face normal (glTF).
+    const float3 worldN = transform(model, transform(skin, float4(normal, 0.0))).xyz;
+    const bool noNormal = dot(worldN, worldN) < 1e-12;
+    float3 N = noNormal ? float3(0.0, 0.0, 0.0) : normalize(worldN);
     float3 T;
     if (length(input.tangent.xyz) < 0.001) {
         T = abs(N.y) < 0.999 ? normalize(cross(float3(0.0, 1.0, 0.0), N)) : normalize(cross(float3(1.0, 0.0, 0.0), N));
@@ -2046,6 +2053,7 @@ GBufferPixelIn gbufferVertexCommon(GBufferVertexIn input, Columns skin, Columns 
         T = normalize(transform(model, transform(skin, float4(input.tangent.xyz, 0.0))).xyz);
         T = normalize(T - dot(T, N) * N);
     }
+    if (noNormal) T = float3(0.0, 0.0, 0.0);
     output.worldNormal    = N;
     output.worldTangent   = T;
     output.worldBitangent = cross(N, T);

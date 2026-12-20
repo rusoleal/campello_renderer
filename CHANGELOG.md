@@ -12,6 +12,9 @@
 - **campello_image 0.12.1** (was 0.11.1) and **gltf 0.13.1** (was 0.13.0): the releases with working `find_package` packages.
 - Dependencies are linked by their namespaced names (`campello_gpu::campello_gpu`, `gltf::gltf`, `vector_math::vector_math`, `campello_image::campello_image`). Installed headers go to `include/` (`CMAKE_INSTALL_INCLUDEDIR`); `CAMPELLO_RENDERER_ECS_SUPPORT=OFF` leaves `ecs.hpp` and `culling.hpp` out.
 
+### Fixed
+- **A glTF mesh without normals is shaded with flat normals**, as glTF asks, on every backend. The renderer bound a fallback NORMAL of +Z for such primitives, so the whole mesh was lit with one normal: a curved model showed a hard light/dark line across it where that normal turned away from the camera, moving as the model or the camera turned (seen in the Campello glTF Viewer on models exported by trimesh). The fallback is now zero, and the vertex stages (Metal, Vulkan, DirectX, WebGPU; the G-buffer's too) pass a zero normal through instead of normalizing it, so the fragment stages' face normal from the position's derivatives, until now used only by position-only `RenderScene` meshes, takes over. An app program's vertex stage gets a zero normal for such meshes. DXIL rebuilt on Windows. Test: `OffscreenRenderTest.AMeshWithoutNormalsIsShadedWithFlatNormals` (a tilted triangle without NORMAL looks as with its face normal; it failed before), passing on Metal, WebGPU (Chrome) and Direct3D 12.
+
 ## [0.49.0] - 2026-12-08
 
 ### Added

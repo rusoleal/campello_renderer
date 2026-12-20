@@ -3412,23 +3412,18 @@ void Renderer::setScene(uint32_t index) {
                 color0Bytes, GPU::BufferUsage::vertex, ones.data());
         }
 
-        // NORMAL fallback must be a unit vector, not zero — the Vulkan vertex
-        // shader normalizes it (normalize(vec3(0,0,0)) is NaN) to compute
-        // world-space N even for primitives with no NORMAL accessor at all.
-        // Previously nothing was bound here for such primitives (undefined
-        // vertex data per VUID-vkCmdDrawIndexed-None-04007, harmless for the
-        // old shader which only passed normal through unused, but not once a
-        // real shader actually reads it).
+        // NORMAL fallback: zero. glTF asks for flat normals where a primitive
+        // has none, and every backend's fragment stage derives the face
+        // normal from the position's derivatives when the interpolated
+        // normal is zero; the vertex stages pass a zero normal through
+        // instead of normalizing it (NaN). A unit fallback (it was +Z) lit the
+        // whole mesh with one normal: a hard light/dark line across it where
+        // that normal turned away from the camera, moving as it turned.
         uint64_t normalBytes = vertexCapacity * 12; // float3
         if (!fallbackNormalBuffer || fallbackNormalBuffer->getLength() < normalBytes) {
-            std::vector<float> upNormals(vertexCapacity * 3);
-            for (uint64_t i = 0; i < vertexCapacity; ++i) {
-                upNormals[i * 3 + 0] = 0.0f;
-                upNormals[i * 3 + 1] = 0.0f;
-                upNormals[i * 3 + 2] = 1.0f;
-            }
+            std::vector<float> zeroNormals(vertexCapacity * 3, 0.0f);
             fallbackNormalBuffer = device->createBuffer(
-                normalBytes, GPU::BufferUsage::vertex, upNormals.data());
+                normalBytes, GPU::BufferUsage::vertex, zeroNormals.data());
         }
     }
     // Default identity joint matrix for non-skinned draws.

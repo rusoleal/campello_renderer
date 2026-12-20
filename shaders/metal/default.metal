@@ -411,7 +411,10 @@ inline VertexOut pbrVertex(
 
     float4 worldPos4 = model * localPos;
 
-    float3 N = normalize((model * float4(localNormal, 0.0)).xyz);
+    // No NORMAL (a zero fallback): a zero frame, so the fragment stage uses the flat face normal (glTF).
+    const float3 worldN = (model * float4(localNormal, 0.0)).xyz;
+    const bool noNormal = dot(worldN, worldN) < 1e-12;
+    float3 N = noNormal ? float3(0.0) : normalize(worldN);
 
     float3 T;
     if (length(in.tangent.xyz) < 0.001) {
@@ -425,6 +428,7 @@ inline VertexOut pbrVertex(
         T = normalize(T - dot(T, N) * N);
     }
 
+    if (noNormal) T = float3(0.0);
     float3 B = cross(N, T);
 
     VertexOut out;
