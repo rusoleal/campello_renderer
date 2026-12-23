@@ -231,6 +231,7 @@ if(CAMPELLO_RENDERER_BUILD_TEST)
         test/main.cpp
         test/interactivity.cpp
         test/image_decoder.cpp
+        test/animation.cpp
     )
     set_target_properties(${PROJECT_NAME}_test PROPERTIES UNITY_BUILD ON)
     target_link_libraries(${PROJECT_NAME}_test

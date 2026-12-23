@@ -1,4 +1,5 @@
 #include <campello_renderer/animation.hpp>
+#include <algorithm>
 #include <cmath>
 
 namespace systems::leal::campello_renderer {
@@ -11,6 +12,25 @@ static bool sampleChannelRaw(const systems::leal::gltf::GLTF& asset,
                              const systems::leal::gltf::AnimationSampler& sampler,
                              float time,
                              std::vector<float>& outValue);
+
+// The keyframes around a time, and how far between them it is (0 to 1).
+struct KeyframeSpan {
+    uint32_t from = 0, to = 0;
+    float t = 0.0f;
+};
+
+// `times` holds `count` (at least 1) ascending times. Before the first or
+// after the last, that keyframe alone. A NaN time takes the first: it must
+// not reach the search, which would end past the last keyframe.
+static KeyframeSpan findKeyframes(const float* times, uint32_t count, float time) {
+    if (!(time > times[0])) return {};
+    if (!(time < times[count - 1])) return {count - 1, count - 1, 0.0f};
+    // The first keyframe after `time`; the checks above leave one before it.
+    const uint32_t to = (uint32_t)(std::upper_bound(times, times + count, time) - times);
+    const uint32_t from = to - 1;
+    const float span = times[to] - times[from];
+    return {from, to, span > 0.0f ? (time - times[from]) / span : 0.0f};
+}
 
 GltfAnimator::GltfAnimator() = default;
 
@@ -169,26 +189,7 @@ void GltfAnimator::sampleAnimation(int32_t animIndex, float time) {
 
         const uint8_t *values = outputBuf.data.data() + outputBV.byteOffset + outputAcc.byteOffset;
 
-        uint32_t kf0 = 0, kf1 = 0;
-        float t = 0.0f;
-
-        if (time <= times[0]) {
-            kf0 = kf1 = 0;
-            t = 0.0f;
-        } else if (time >= times[keyframeCount - 1]) {
-            kf0 = kf1 = keyframeCount - 1;
-            t = 0.0f;
-        } else {
-            for (uint32_t i = 0; i < keyframeCount - 1; ++i) {
-                if (time >= times[i] && time < times[i + 1]) {
-                    kf0 = i;
-                    kf1 = i + 1;
-                    float span = times[kf1] - times[kf0];
-                    t = (span > 0.0f) ? (time - times[kf0]) / span : 0.0f;
-                    break;
-                }
-            }
-        }
+        const auto [kf0, kf1, t] = findKeyframes(times, keyframeCount, time);
 
         namespace VM = systems::leal::vector_math;
         uint64_t nodeIdx = (uint64_t)channel.target.node;
@@ -452,22 +453,7 @@ static bool sampleChannelRaw(const systems::leal::gltf::GLTF& asset,
 
     const uint8_t* values = outputBuf.data.data() + outputBV.byteOffset + outputAcc.byteOffset;
 
-    uint32_t kf0 = 0, kf1 = 0;
-    float t = 0.0f;
-    if (time <= times[0]) {
-        kf0 = kf1 = 0; t = 0.0f;
-    } else if (time >= times[keyframeCount - 1]) {
-        kf0 = kf1 = keyframeCount - 1; t = 0.0f;
-    } else {
-        for (uint32_t i = 0; i < keyframeCount - 1; ++i) {
-            if (time >= times[i] && time < times[i + 1]) {
-                kf0 = i; kf1 = i + 1;
-                float span = times[kf1] - times[kf0];
-                t = (span > 0.0f) ? (time - times[kf0]) / span : 0.0f;
-                break;
-            }
-        }
-    }
+    const auto [kf0, kf1, t] = findKeyframes(times, keyframeCount, time);
 
     uint32_t components = 1;
     if (outputAcc.type == systems::leal::gltf::AccessorType::acVec2) components = 2;
