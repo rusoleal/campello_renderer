@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+- **Long animations are sampled faster** (`GltfAnimator`). Each channel looked for its keyframes from the first one, every frame; it's now a binary search, so an animation's length hardly matters. An update of 60 nodes with 3 channels each, on average over the animation (Core i5-8500B): 236 to 11 µs with 3,000 keyframes, 35 to 11 µs with 300. The values are the same.
+- Tests: `AnimationKeyframes.*` (`test/animation.cpp`).
+
 ## [0.52.0] - 2026-12-20
 
 ### Changed

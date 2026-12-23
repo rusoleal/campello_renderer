@@ -46,6 +46,7 @@ CMake minimum version: 3.22.1.
 ## CI
 
 Five jobs in `.github/workflows/build.yml`: Linux, Windows, macOS, iOS, Android.
+- **macOS and iOS are off for now** (`if: false`, in `release.yml` too): GitHub's macOS runners are too scarce. Build and test on a Mac before merging.
 - **Tests run on macOS only** — Linux and Windows test steps are commented out (Vulkan/DirectX backends are incomplete).
 - `actions/checkout@v4` is the correct version to use — the workflow currently has `@v6` which does not exist (bug in uncommitted changes).
 

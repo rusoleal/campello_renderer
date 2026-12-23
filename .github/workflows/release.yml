@@ -83,6 +83,10 @@ jobs:
           path: package/campello_renderer-windows.zip
 
   build-macos:
+    # TEMPORARILY OFF: GitHub's macOS runners are too scarce, jobs time out waiting
+    # for one. Delete the `if: false` to turn it back on. Also add it back to
+    # create-release's `needs:`.
+    if: false
     runs-on: macos-latest
     steps:
       - name: Checkout repository
@@ -111,6 +115,10 @@ jobs:
           path: package/campello_renderer-macos.tar.gz
 
   build-ios:
+    # TEMPORARILY OFF: GitHub's macOS runners are too scarce, jobs time out waiting
+    # for one. Delete the `if: false` to turn it back on. Also add it back to
+    # create-release's `needs:`.
+    if: false
     runs-on: macos-latest
     steps:
       - name: Checkout repository
@@ -166,7 +174,20 @@ jobs:
         uses: android-actions/setup-android@v4
 
       - name: Install NDK
-        run: sdkmanager "ndk;26.1.10909125" "cmake;3.22.1"
+        run: |
+          # The version the Android Gradle plugin uses by default: with another
+          # one here, Gradle downloads its own during the build, without
+          # retrying (a corrupt download failed a job on 2026-12-23).
+          ndk=27.0.12077973
+          for attempt in 1 2 3; do
+            if sdkmanager "ndk;$ndk" "cmake;3.22.1" && [ -f "$ANDROID_HOME/ndk/$ndk/source.properties" ]; then
+              exit 0
+            fi
+            echo "NDK install failed (attempt $attempt), retrying in 30 s"
+            rm -rf "$ANDROID_HOME/ndk/$ndk"
+            sleep 30
+          done
+          exit 1
 
       - name: Set up Gradle (caches the wrapper distribution and dependencies)
         uses: gradle/actions/setup-gradle@v4
@@ -233,7 +254,8 @@ jobs:
   # Create Release
   # =============================================================================
   create-release:
-    needs: [build-linux, build-windows, build-macos, build-ios, package-android]
+    # build-macos and build-ios are off for now: releases have no Apple packages.
+    needs: [build-linux, build-windows, package-android]
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/')
     steps:
