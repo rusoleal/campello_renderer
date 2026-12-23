@@ -58,6 +58,20 @@ inline bool isOutsideFrustum(const systems::leal::vector_math::Matrix4<double>& 
     return isOutsideFrustum(clipFromWorld, world, lo, hi);
 }
 
+/// The range of `row . (x, y, z, 1)` over the box `lo`..`hi`: with a row of
+/// an affine matrix, that axis of the transformed box's bounds (the same as
+/// from its 8 corners).
+inline void boxRange(const double row[4], const double lo[3], const double hi[3], double& outLo, double& outHi)
+{
+    double centre = row[3], half = 0.0;
+    for (int k = 0; k < 3; ++k) {
+        centre += row[k] * 0.5 * (lo[k] + hi[k]);
+        half += std::abs(row[k] * 0.5 * (hi[k] - lo[k]));
+    }
+    outLo = centre - half;
+    outHi = centre + half;
+}
+
 /// Radius in pixels of the mesh's bounding sphere on screen, for size
 /// culling: the sphere around the local bounds, scaled by `world`'s largest
 /// axis scale, at its distance from the camera. `projYScale` is the
