@@ -41,6 +41,8 @@ Triggered on version tags (e.g., `v1.0.0`) or manually via workflow_dispatch.
    - `campello_renderer-android.tar.gz`
 3. Creates a GitHub release with all packages attached
 
+The iOS and Android packages hold the shared and the static libraries, built by `package_mobile.sh`, which also links a test library against each (`test/package`). To try the packages without a release, run the workflow by hand: it only creates one for a tag.
+
 ### 3. Code Quality Workflow (`code-quality.yml`)
 
 Runs code quality checks on every push/PR.

@@ -100,6 +100,22 @@ The package matches the same minor version only (0.x). Shared builds only
 install rules off. `campello_renderer::campello_renderer` also names the
 target in source builds.
 
+### Release packages for iOS and Android
+
+The iOS and Android packages on the [releases page](https://github.com/rusoleal/campello_renderer/releases) have both kinds of library: `shared/` and `static/` (Android: one of each per ABI, `<abi>/shared` and `<abi>/static`), with campello_gpu, gltf, campello_image and vector_math. Pick one with `CMAKE_PREFIX_PATH`; the code above is the same for both.
+
+```bash
+# iOS (arm64 devices, iOS 14 or later)
+-DCMAKE_PREFIX_PATH=<package>/shared -DCMAKE_FIND_ROOT_PATH=<package>/shared   # or static
+# Android (API 30 or later), with -DANDROID_STL=c++_shared for shared/
+-DCMAKE_PREFIX_PATH=<package>/$ABI/static -DCMAKE_FIND_ROOT_PATH=<package>/$ABI/static
+```
+
+- **Shared**: put the libraries in the app (iOS: embed and sign them; Android: package them, and `libc++_shared.so`).
+- **Static**: one binary, nothing else to ship. Link every campello library statically, or the app would carry two copies.
+
+`./package_mobile.sh ios` and `ANDROID_NDK=<ndk> ./package_mobile.sh android <abi>` build the same folders in `package/`.
+
 ## Building
 
 The library is consumed as a CMake dependency. Minimum CMake version: 3.22.1.

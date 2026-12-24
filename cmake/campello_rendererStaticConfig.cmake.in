@@ -1,0 +1,27 @@
+# find_package(campello_renderer CONFIG) for the static libraries of a release
+# package (package_mobile.sh): campello_renderer::campello_renderer links them
+# all, and the system libraries they use.
+
+get_filename_component(_cr_prefix "${CMAKE_CURRENT_LIST_DIR}/../../.." ABSOLUTE)
+
+if(NOT TARGET campello_renderer::campello_renderer)
+    # In link order. Each links the ones after it.
+    set(_cr_after @SYSTEM@)
+    set(_cr_libraries @LIBRARIES@)
+    list(REVERSE _cr_libraries)
+    foreach(_cr_library IN LISTS _cr_libraries)
+        # campello_gpu::campello_gpu, gltf::gltf...: the names of the shared packages.
+        add_library(${_cr_library}::${_cr_library} STATIC IMPORTED)
+        set_target_properties(${_cr_library}::${_cr_library} PROPERTIES
+            IMPORTED_LOCATION "${_cr_prefix}/lib/lib${_cr_library}.a"
+            INTERFACE_INCLUDE_DIRECTORIES "${_cr_prefix}/include"
+            INTERFACE_LINK_LIBRARIES "${_cr_after}")
+        list(PREPEND _cr_after ${_cr_library}::${_cr_library})
+    endforeach()
+    unset(_cr_after)
+    unset(_cr_libraries)
+endif()
+
+set(CAMPELLO_RENDERER_SHADER_INCLUDE_DIR "${_cr_prefix}/include" CACHE INTERNAL "")
+unset(_cr_prefix)
+include("${CMAKE_CURRENT_LIST_DIR}/CampelloRendererShaders.cmake")

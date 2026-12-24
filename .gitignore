@@ -1,5 +1,6 @@
 **.DS_Store
 /build
+/package
 /build_test
 /build_version_check
 /build_verify
