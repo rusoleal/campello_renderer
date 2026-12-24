@@ -423,18 +423,35 @@ struct RenderSystemOptions {
 // bind-pose bounds don't follow the animation). With `options`, draws that
 // are too small on screen can be skipped too. `stats`, if given, reports how
 // many draws were submitted and culled.
-/// The RenderScene render_system() draws (camera, lights, culled draws,
-/// shadow casters), without drawing it: e.g. for PathTracer.
-inline RenderScene build_render_scene(
+namespace detail {
+
+/// The scene render_system() fills each frame, a resource of the World: its
+/// lists keep their memory (megabytes with thousands of draws), not their
+/// contents, from one frame to the next.
+struct RenderSystemScene {
+    RenderScene scene;
+};
+
+inline void clearRenderScene(RenderScene& scene) {
+    scene.camera = {};
+    scene.lights.clear();
+    scene.opaque.clear();
+    scene.transparent.clear();
+    scene.shadowCasters.clear();
+}
+
+/// build_render_scene(), into `scene` (cleared first, its memory reused).
+inline void fillRenderScene(
+    RenderScene& scene,
     campello::core::World& world,
     Renderer& renderer,
-    uint32_t renderWidth = 0,
-    uint32_t renderHeight = 0,
-    const CameraData* cameraOverride = nullptr,
-    RenderSystemStats* stats = nullptr,
-    const RenderSystemOptions* options = nullptr)
+    uint32_t renderWidth,
+    uint32_t renderHeight,
+    const CameraData* cameraOverride,
+    RenderSystemStats* stats,
+    const RenderSystemOptions* options)
 {
-    RenderScene scene;
+    clearRenderScene(scene);
 
     // 1. Camera
     if (cameraOverride) {
@@ -538,6 +555,23 @@ inline RenderScene build_render_scene(
 
     // 4. Sort transparent back-to-front
     sortTransparentBackToFront(scene.transparent, scene.camera.position);
+}
+
+} // namespace detail
+
+/// The RenderScene render_system() draws (camera, lights, culled draws,
+/// shadow casters), without drawing it: e.g. for PathTracer.
+inline RenderScene build_render_scene(
+    campello::core::World& world,
+    Renderer& renderer,
+    uint32_t renderWidth = 0,
+    uint32_t renderHeight = 0,
+    const CameraData* cameraOverride = nullptr,
+    RenderSystemStats* stats = nullptr,
+    const RenderSystemOptions* options = nullptr)
+{
+    RenderScene scene;
+    detail::fillRenderScene(scene, world, renderer, renderWidth, renderHeight, cameraOverride, stats, options);
     return scene;
 }
 
@@ -551,8 +585,10 @@ inline void render_system(
     RenderSystemStats* stats = nullptr,
     const RenderSystemOptions* options = nullptr)
 {
-    const RenderScene scene = build_render_scene(world, renderer, renderWidth, renderHeight, cameraOverride, stats, options);
+    RenderScene& scene = world.resource<detail::RenderSystemScene>().scene;
+    detail::fillRenderScene(scene, world, renderer, renderWidth, renderHeight, cameraOverride, stats, options);
     renderer.render(scene, target);
+    detail::clearRenderScene(scene);  // the draws hold GPU buffers
 }
 
 } // namespace systems::leal::campello_renderer

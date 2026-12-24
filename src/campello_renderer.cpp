@@ -25,6 +25,7 @@
 #include <bit>
 #include <chrono>
 #include <cmath>
+#include <string_view>
 #include <thread>
 #include <unordered_set>
 
@@ -4235,14 +4236,11 @@ bool Renderer::fitShadowLight(const std::vector<const systems::leal::campello_re
         if (!draw.mesh || draw.mesh->topology != systems::leal::campello_gpu::PrimitiveTopology::triangleList ||
             !drawLocalBounds(draw, blo, bhi)) continue;
         const auto& m = draw.worldTransform.data;
-        for (int corner = 0; corner < 8; ++corner) {
-            const double p[3] = {(corner & 1) ? bhi[0] : blo[0], (corner & 2) ? bhi[1] : blo[1],
-                                 (corner & 4) ? bhi[2] : blo[2]};
-            for (int r = 0; r < 3; ++r) {
-                const double w = m[r * 4] * p[0] + m[r * 4 + 1] * p[1] + m[r * 4 + 2] * p[2] + m[r * 4 + 3];
-                lo[r] = std::min(lo[r], w);
-                hi[r] = std::max(hi[r], w);
-            }
+        for (int r = 0; r < 3; ++r) {
+            double wlo, whi;
+            boxRange(&m[r * 4], blo, bhi, wlo, whi);
+            lo[r] = std::min(lo[r], wlo);
+            hi[r] = std::max(hi[r], whi);
         }
         any = true;
     }
@@ -9144,16 +9142,33 @@ void Renderer::renderPrimitive(
         }
     } else {
         // Use standard GLTF buffer views.
-        auto bindAttribute = [&](const std::string &semantic, uint32_t slot) -> bool {
-            auto it = primitive.attributes.find(semantic);
-            if (it == primitive.attributes.end()) return false;
-            int64_t accIdx = it->second;
+        // One pass over the primitive's attributes, instead of a search by
+        // name for each slot: this runs per draw.
+        std::array<int64_t, kVertexSemanticCount> accessorOf;
+        accessorOf.fill(-1);
+        for (const auto& [name, index] : primitive.attributes) {
+            static constexpr std::pair<std::string_view, uint32_t> kSlots[] = {
+                {"POSITION", VERTEX_SLOT_POSITION},     {"NORMAL", VERTEX_SLOT_NORMAL},
+                {"TANGENT", VERTEX_SLOT_TANGENT},       {"TEXCOORD_0", VERTEX_SLOT_TEXCOORD0},
+                {"TEXCOORD_1", VERTEX_SLOT_TEXCOORD1},  {"COLOR_0", VERTEX_SLOT_COLOR0},
+                {"JOINTS_0", VERTEX_SLOT_JOINTS},       {"WEIGHTS_0", VERTEX_SLOT_WEIGHTS},
+            };
+            for (const auto& [semantic, slot] : kSlots) {
+                if (name == semantic) {
+                    accessorOf[slot] = (int64_t)index;
+                    break;
+                }
+            }
+        }
+        auto bindAttribute = [&](uint32_t slot) -> bool {
+            const int64_t accIdx = accessorOf[slot];
+            if (accIdx < 0) return false;
             auto &acc = (*asset->accessors)[accIdx];
 
             // COLOR_0 is always normalized to a canonical float4 buffer
             // (see color0Buffers doc comment) regardless of its source
             // VEC3/VEC4, componentType, or normalized flag.
-            if (semantic == "COLOR_0") {
+            if (slot == VERTEX_SLOT_COLOR0) {
                 auto colorIt = color0Buffers.find(accIdx);
                 if (colorIt != color0Buffers.end() && colorIt->second) {
                     bindMeshBuffer(rpe, slot, colorIt->second, 0);
@@ -9181,44 +9196,44 @@ void Renderer::renderPrimitive(
             return false;
         };
 
-        positionBound = bindAttribute("POSITION", VERTEX_SLOT_POSITION);
-        bool normalBound = bindAttribute("NORMAL",   VERTEX_SLOT_NORMAL);
+        positionBound = bindAttribute(VERTEX_SLOT_POSITION);
+        bool normalBound = bindAttribute(VERTEX_SLOT_NORMAL);
         if (!normalBound && fallbackNormalBuffer) {
             bindMeshBuffer(rpe, VERTEX_SLOT_NORMAL, fallbackNormalBuffer, 0);
         }
-        bool tangentBound = bindAttribute("TANGENT",  VERTEX_SLOT_TANGENT);
+        bool tangentBound = bindAttribute(VERTEX_SLOT_TANGENT);
         if (!tangentBound && fallbackTangentBuffer) {
             bindMeshBuffer(rpe, VERTEX_SLOT_TANGENT, fallbackTangentBuffer, 0);
         }
 
         // TEXCOORD_0: bind real data or fallback zero buffer
-        if (!bindAttribute("TEXCOORD_0", VERTEX_SLOT_TEXCOORD0)) {
+        if (!bindAttribute(VERTEX_SLOT_TEXCOORD0)) {
             if (fallbackUVBuffer) {
                 bindMeshBuffer(rpe, VERTEX_SLOT_TEXCOORD0, fallbackUVBuffer, 0);
             }
         }
         // TEXCOORD_1: bind real data or fallback zero buffer. Assumes float2
         // (no quantized-TEXCOORD_1 detection, unlike TEXCOORD_0).
-        if (!bindAttribute("TEXCOORD_1", VERTEX_SLOT_TEXCOORD1)) {
+        if (!bindAttribute(VERTEX_SLOT_TEXCOORD1)) {
             if (fallbackTexCoord1Buffer) {
                 bindMeshBuffer(rpe, VERTEX_SLOT_TEXCOORD1, fallbackTexCoord1Buffer, 0);
             }
         }
         // COLOR_0: bind real data (normalized to float4 by color0Buffers) or
         // fallback white buffer.
-        if (!bindAttribute("COLOR_0", VERTEX_SLOT_COLOR0)) {
+        if (!bindAttribute(VERTEX_SLOT_COLOR0)) {
             if (fallbackColor0Buffer) {
                 bindMeshBuffer(rpe, VERTEX_SLOT_COLOR0, fallbackColor0Buffer, 0);
             }
         }
 
         // JOINTS_0 / WEIGHTS_0 for skeletal meshes
-        if (!bindAttribute("JOINTS_0", VERTEX_SLOT_JOINTS)) {
+        if (!bindAttribute(VERTEX_SLOT_JOINTS)) {
             if (fallbackJointBuffer) {
                 bindMeshBuffer(rpe, VERTEX_SLOT_JOINTS, fallbackJointBuffer, 0);
             }
         }
-        if (!bindAttribute("WEIGHTS_0", VERTEX_SLOT_WEIGHTS)) {
+        if (!bindAttribute(VERTEX_SLOT_WEIGHTS)) {
             if (fallbackWeightBuffer) {
                 bindMeshBuffer(rpe, VERTEX_SLOT_WEIGHTS, fallbackWeightBuffer, 0);
             }
@@ -11892,9 +11907,8 @@ void Renderer::render(const RenderScene& scene,
             return a.mesh < b.mesh;
         });
     }
-    for (const auto *draw : sortedOpaque) uploadOneTransform(*draw);
-    for (auto &draw : scene.transparent) uploadOneTransform(draw);
-    // View culling (setViewCulling()): the draws the camera can see, by
+    // View culling (setViewCulling(), before the transforms are computed: only
+    // the draws left need theirs): the draws the camera can see, by
     // position in transformOffsets (sortedOpaque, then the transparent ones).
     // Shadows still take every caster.
     std::vector<uint8_t>& drawVisible = drawVisibleScratch;
@@ -11907,6 +11921,14 @@ void Renderer::render(const RenderScene& scene,
                 drawVisible[i] = 0;
                 ++drawsCulled;
             }
+        }
+    }
+    for (size_t i = 0; i < totalDraws; ++i) {
+        if (drawVisible[i]) {
+            uploadOneTransform(i < sortedOpaque.size() ? *sortedOpaque[i] : scene.transparent[i - sortedOpaque.size()]);
+        } else {  // not drawn: its place is kept, its transforms aren't read
+            transformOffsets.push_back(txOffset);
+            txOffset += 128;
         }
     }
     if (txOffset > 0) {
@@ -12063,18 +12085,14 @@ void Renderer::render(const RenderScene& scene,
                         out.push_back(caster);
                         continue;
                     }
-                    double clo[2] = {1e300, 1e300}, chi[2] = {-1e300, -1e300};
+                    double clo[2], chi[2];
                     const double* m = draw.worldTransform.data;
-                    for (int corner = 0; corner < 8; ++corner) {
-                        const double p[3] = {(corner & 1) ? bhi[0] : blo[0], (corner & 2) ? bhi[1] : blo[1],
-                                             (corner & 4) ? bhi[2] : blo[2]};
-                        double w[3];
-                        for (int r = 0; r < 3; ++r) w[r] = m[r * 4] * p[0] + m[r * 4 + 1] * p[1] + m[r * 4 + 2] * p[2] + m[r * 4 + 3];
-                        for (int r = 0; r < 2; ++r) {
-                            const double l = lv[r * 4] * w[0] + lv[r * 4 + 1] * w[1] + lv[r * 4 + 2] * w[2] + lv[r * 4 + 3];
-                            clo[r] = std::min(clo[r], l);
-                            chi[r] = std::max(chi[r], l);
-                        }
+                    for (int r = 0; r < 2; ++r) {
+                        const double* l = lv + r * 4;  // light view from local, one row
+                        double row[4];
+                        for (int c = 0; c < 4; ++c) row[c] = l[0] * m[c] + l[1] * m[4 + c] + l[2] * m[8 + c];
+                        row[3] += l[3];
+                        boxRange(row, blo, bhi, clo[r], chi[r]);
                     }
                     if (chi[0] >= rect[0] && clo[0] <= rect[1] && chi[1] >= rect[2] && clo[1] <= rect[3]) {
                         out.push_back(caster);

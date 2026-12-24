@@ -3350,6 +3350,114 @@ TEST_F(OffscreenRenderTest, SunShadowsDrawOnlyCastersTheViewNeeds) {
     renderer->setEnvironmentIntensity(1.0f);
 }
 
+// boxRange() (culling.hpp) gives the bounds the box's 8 corners do.
+TEST(Culling, BoxRangeMatchesTheCorners) {
+    uint32_t state = 1;
+    const auto random = [&] {  // -10..10
+        state = state * 1664525u + 1013904223u;
+        return (double)(state >> 8) / 16777216.0 * 20.0 - 10.0;
+    };
+    for (int i = 0; i < 1000; ++i) {
+        const double row[4] = {random(), i % 5 ? random() : 0.0, random(), random()};
+        double lo[3], hi[3];
+        for (int k = 0; k < 3; ++k) {
+            const double a = random(), b = i % 7 ? random() : a;  // some flat boxes
+            lo[k] = std::min(a, b);
+            hi[k] = std::max(a, b);
+        }
+        double expectedLo = 1e300, expectedHi = -1e300;
+        for (int corner = 0; corner < 8; ++corner) {
+            const double w = row[0] * ((corner & 1) ? hi[0] : lo[0]) + row[1] * ((corner & 2) ? hi[1] : lo[1]) +
+                             row[2] * ((corner & 4) ? hi[2] : lo[2]) + row[3];
+            expectedLo = std::min(expectedLo, w);
+            expectedHi = std::max(expectedHi, w);
+        }
+        double actualLo, actualHi;
+        boxRange(row, lo, hi, actualLo, actualHi);
+        ASSERT_NEAR(actualLo, expectedLo, 1e-9) << i;
+        ASSERT_NEAR(actualHi, expectedHi, 1e-9) << i;
+    }
+}
+
+// Draws out of view keep their place among the transforms without having
+// any: those drawn between them, opaque and transparent, each keep theirs.
+TEST_F(OffscreenRenderTest, DrawsBetweenCulledOnesKeepTheirTransforms) {
+    if (!device) GTEST_SKIP() << "No GPU device available";
+    namespace GPU = systems::leal::campello_gpu;
+    namespace VM = systems::leal::vector_math;
+    auto sceneAsset = GLTF::loadGLTF(kGltfTriangleWithData, kNoOpLoader);
+    auto asset = GLTF::loadGLTF(kGltfLineMaterials, kNoOpLoader);
+    ASSERT_NE(sceneAsset, nullptr);
+    ASSERT_NE(asset, nullptr);
+    renderer->setAsset(sceneAsset);
+    renderer->resize(64, 64);
+    renderer->createDefaultPipelines(GPU::PixelFormat::rgba8unorm);
+    renderer->setClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    renderer->setSkyboxEnabled(false);
+    GpuMaterial* opaque = renderer->uploadMaterial((*asset->materials)[1], *asset);
+    GpuMaterial* transparent = renderer->uploadMaterial((*asset->materials)[1], *asset);
+    ASSERT_NE(opaque, nullptr);
+    ASSERT_NE(transparent, nullptr);
+    transparent->alphaBlend = true;
+
+    std::vector<float> positions = {-0.2f, -0.2f, 0, 0.2f, -0.2f, 0, 0.2f, 0.2f, 0, -0.2f, 0.2f, 0};
+    std::vector<uint32_t> indices = {0, 1, 2, 0, 2, 3};
+    GpuMesh quad;
+    quad.vertexBuffers[Renderer::VERTEX_SLOT_POSITION] =
+        device->createBuffer(positions.size() * 4, GPU::BufferUsage::vertex, positions.data());
+    quad.indexBuffer = device->createBuffer(indices.size() * 4, GPU::BufferUsage::index, indices.data());
+    quad.indexCount = 6;
+    quad.indexFormat = GPU::IndexFormat::uint32;
+    quad.vertexCount = 4;
+    quad.layout = &VertexLayout::positionOnly();
+    quad.setBoundsFromPositions(positions.data(), 4);
+
+    RenderScene scene;
+    const VM::Vector3<double> eye(0.0, 0.0, 3.0);
+    scene.camera.view = VM::Matrix4<double>::lookAt(eye, VM::Vector3<double>(0.0, 0.0, 0.0), VM::Vector3<double>(0.0, 1.0, 0.0));
+    scene.camera.projection = VM::Matrix4<double>::perspective(60.0 * 3.14159265358979323846 / 180.0, 1.0, 0.1, 100.0);
+    scene.camera.position = eye;
+    LightData sun;
+    sun.type = 0;
+    sun.direction = VM::Vector3<double>(0.0, 0.0, -1.0);
+    sun.color = VM::Vector3<double>(1.0, 1.0, 1.0);
+    sun.intensity = 3.0f;
+    scene.lights.push_back(sun);
+    // Opaque quads on the top row, transparent ones on the bottom one, each
+    // after one out of view.
+    const double xs[] = {-1.0, 0.0, 1.0};
+    for (int row = 0; row < 2; ++row) {
+        auto& list = row ? scene.transparent : scene.opaque;
+        for (double x : xs) {
+            for (double shift : {50.0, 0.0}) {
+                DrawCall draw;
+                draw.mesh = &quad;
+                draw.material = row ? transparent : opaque;
+                draw.worldTransform = VM::Matrix4<double>::translate(VM::Vector3<double>(x + shift, row ? -0.8 : 0.8, 0.0));
+                list.push_back(draw);
+            }
+        }
+    }
+    const auto render = [&](bool culling) {
+        renderer->setViewCulling(culling);
+        auto tex = makeOffscreenTexture(64, 64);
+        renderer->render(scene, tex->createView(GPU::PixelFormat::rgba8unorm, 1));
+        return readBackPixels(tex);
+    };
+    const auto all = render(false);
+    EXPECT_EQ(renderer->getLastFrameStats().visibleNodeCount, 12u);
+    const auto culled = render(true);
+    EXPECT_EQ(renderer->getLastFrameStats().visibleNodeCount, 6u);
+    EXPECT_EQ(all, culled);
+    for (int row = 0; row < 2; ++row) {
+        for (double x : xs) {
+            const double scale = 32.0 / (3.0 * std::tan(30.0 * 3.14159265358979323846 / 180.0));
+            const int px = (int)(32.0 + x * scale), py = (int)(32.0 + (row ? 0.8 : -0.8) * scale);
+            EXPECT_GT(culled[(size_t(py) * 64 + size_t(px)) * 4], 40) << "nothing at x = " << x << ", row " << row;
+        }
+    }
+}
+
 // View culling (render(RenderScene)): a plate out of view isn't drawn
 // (RenderStats) but still shadows the ground in view, a draw with instances
 // and no DrawCall::localBounds is drawn wherever it is, and the image is
