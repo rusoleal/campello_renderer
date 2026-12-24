@@ -119,10 +119,9 @@ jobs:
   # macOS Build
   # =============================================================================
   build-macos:
-    # TEMPORARILY OFF: GitHub's macOS runners are too scarce, jobs time out waiting
-    # for one. Delete the `if: false` to turn it back on.
-    if: false
-    runs-on: macos-latest
+    # An Intel machine: the arm64 ones (macos-latest) are too scarce, jobs time
+    # out waiting for one.
+    runs-on: macos-15-intel
     strategy:
       matrix:
         build_type: [Debug, Release]
@@ -171,10 +170,9 @@ jobs:
   # iOS Build
   # =============================================================================
   build-ios:
-    # TEMPORARILY OFF: GitHub's macOS runners are too scarce, jobs time out waiting
-    # for one. Delete the `if: false` to turn it back on.
-    if: false
-    runs-on: macos-latest
+    # An Intel machine: the arm64 ones (macos-latest) are too scarce, jobs time
+    # out waiting for one.
+    runs-on: macos-15-intel
     strategy:
       matrix:
         build_type: [Debug, Release]

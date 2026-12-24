@@ -83,11 +83,9 @@ jobs:
           path: package/campello_renderer-windows.zip
 
   build-macos:
-    # TEMPORARILY OFF: GitHub's macOS runners are too scarce, jobs time out waiting
-    # for one. Delete the `if: false` to turn it back on. Also add it back to
-    # create-release's `needs:`.
-    if: false
-    runs-on: macos-latest
+    # An Intel machine: the arm64 ones (macos-latest) are too scarce, jobs time
+    # out waiting for one.
+    runs-on: macos-15-intel
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
@@ -95,10 +93,18 @@ jobs:
           submodules: recursive
 
       - name: Configure
-        run: cmake -S . -B build/macos -DCMAKE_BUILD_TYPE=Release
+        run: |
+          # The package is for arm64: the machine is x86_64, so say it.
+          cmake -S . -B build/macos \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_SYSTEM_NAME=Darwin \
+            -DCMAKE_SYSTEM_PROCESSOR=arm64 \
+            -DCMAKE_OSX_ARCHITECTURES=arm64
 
       - name: Build
-        run: cmake --build build/macos --config Release
+        run: |
+          cmake --build build/macos --config Release
+          test "$(lipo -archs build/macos/libcampello_renderer.dylib)" = arm64
 
       - name: Package
         run: |
@@ -115,11 +121,9 @@ jobs:
           path: package/campello_renderer-macos.tar.gz
 
   build-ios:
-    # TEMPORARILY OFF: GitHub's macOS runners are too scarce, jobs time out waiting
-    # for one. Delete the `if: false` to turn it back on. Also add it back to
-    # create-release's `needs:`.
-    if: false
-    runs-on: macos-latest
+    # An Intel machine: the arm64 ones (macos-latest) are too scarce, jobs time
+    # out waiting for one.
+    runs-on: macos-15-intel
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
@@ -254,8 +258,7 @@ jobs:
   # Create Release
   # =============================================================================
   create-release:
-    # build-macos and build-ios are off for now: releases have no Apple packages.
-    needs: [build-linux, build-windows, package-android]
+    needs: [build-linux, build-windows, build-macos, build-ios, package-android]
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/')
     steps:

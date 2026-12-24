@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.53.0] - 2026-12-24
 
 ### Changed
 - **Long animations are sampled faster** (`GltfAnimator`). Each channel looked for its keyframes from the first one, every frame; it's now a binary search, so an animation's length hardly matters. An update of 60 nodes with 3 channels each, on average over the animation (Core i5-8500B): 236 to 11 µs with 3,000 keyframes, 35 to 11 µs with 300. The values are the same.
@@ -8,6 +8,7 @@
   - `render_system()` (ECS) reuses its draw lists' memory from one frame to the next, kept as a resource of the `World`: filling the scene goes from 1.2 to 0.5 ms with everything in view. `build_render_scene()` still returns a new scene.
   - Loaded glTF assets: a draw's vertex attributes are found in one pass instead of a search by name for each slot (5.1 to 4.5 ms of CPU time per frame).
   - `render(RenderScene)`: draws out of view are culled before their transforms are computed, and shadow casters' bounds take less work (3.5 to 3.0 ms of CPU time per frame with 229 draws in view).
+- The macOS package (still arm64) is built on macOS 15 and runs on macOS 15 or later (0.52.0's needed macOS 26).
 - Tests: `AnimationKeyframes.*` (`test/animation.cpp`), `Culling.BoxRangeMatchesTheCorners`, `OffscreenRenderTest.DrawsBetweenCulledOnesKeepTheirTransforms`, and `RenderSystem.*` (`test/ecs.cpp`, built with `-DCAMPELLO_RENDERER_TEST_CORE_DIR=<campello_core checkout>`).
 
 ## [0.52.0] - 2026-12-20
