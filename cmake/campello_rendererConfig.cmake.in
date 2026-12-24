@@ -5,6 +5,11 @@
 # (CampelloRendererShaders.cmake). ecs.hpp also needs campello_core's headers.
 
 include(CMakeFindDependencyMacro)
+# campello_gpu's package links Vulkan::Vulkan where it uses Vulkan, without
+# finding it itself.
+if(UNIX AND NOT APPLE)
+    find_package(Vulkan QUIET)
+endif()
 # The versions this package was built against: same minor (0.x).
 find_dependency(campello_gpu @CAMPELLO_RENDERER_GPU_VERSION@...<@_cr_GPU_NEXT@ CONFIG)
 find_dependency(gltf @CAMPELLO_RENDERER_GLTF_VERSION@...<@_cr_GLTF_NEXT@ CONFIG)

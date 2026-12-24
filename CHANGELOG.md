@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+- **The iOS and Android release packages have the library.** The Android one was empty, and the iOS one had only dependencies. Both now have the shared and the static libraries, with their dependencies, headers and `find_package(campello_renderer)` for either (README "Release packages for iOS and Android"). The iOS package's layout changes: `shared/` and `static/` instead of `include/` and `lib/`. The release fails if a package is missing a library: `package_mobile.sh` links a test library against each.
+- **`find_package(campello_renderer)` works on Android.** campello_gpu's package uses `Vulkan::Vulkan` without finding it; campello_renderer's now does.
+
 ## [0.53.0] - 2026-12-24
 
 ### Changed

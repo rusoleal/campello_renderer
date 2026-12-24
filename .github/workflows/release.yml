@@ -130,24 +130,9 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Configure
+      - name: Build, package and check
         run: |
-          cmake -S . -B build/ios \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_SYSTEM_NAME=iOS \
-            -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0 \
-            -DCMAKE_OSX_ARCHITECTURES="arm64" \
-            -DCMAKE_IOS_INSTALL_COMBINED=NO
-
-      - name: Build
-        run: cmake --build build/ios --config Release
-
-      - name: Package
-        run: |
-          mkdir -p package/campello_renderer-ios/include
-          mkdir -p package/campello_renderer-ios/lib
-          cp -r inc/* package/campello_renderer-ios/include/
-          find build/ios -name "*.a" -exec cp {} package/campello_renderer-ios/lib/ \; 2>/dev/null || true
+          ./package_mobile.sh ios
           cd package && tar -czf campello_renderer-ios.tar.gz campello_renderer-ios
 
       - name: Upload artifact
@@ -168,20 +153,13 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Set up JDK
-        uses: actions/setup-java@v5
-        with:
-          java-version: '17'
-          distribution: 'temurin'
-
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4
 
       - name: Install NDK
         run: |
-          # The version the Android Gradle plugin uses by default: with another
-          # one here, Gradle downloads its own during the build, without
-          # retrying (a corrupt download failed a job on 2026-12-23).
+          # The version the Android Gradle plugin uses by default. Retried: a
+          # corrupt download failed a job on 2026-12-23.
           ndk=27.0.12077973
           for attempt in 1 2 3; do
             if sdkmanager "ndk;$ndk" "cmake;3.22.1" && [ -f "$ANDROID_HOME/ndk/$ndk/source.properties" ]; then
@@ -193,38 +171,15 @@ jobs:
           done
           exit 1
 
-      - name: Set up Gradle (caches the wrapper distribution and dependencies)
-        uses: gradle/actions/setup-gradle@v4
-
-      - name: Download Gradle (with retries)
-        working-directory: examples/android
-        run: |
-          # The wrapper downloads Gradle from a GitHub release asset; on
-          # 2026-11-08 that returned 502/504/timeouts for hours and blocked the
-          # v0.13.2 release. Retry the first (uncached) download.
-          for attempt in 1 2 3 4 5; do
-            ./gradlew --version && exit 0
-            echo "Gradle download failed (attempt $attempt), retrying in 30 s"
-            sleep 30
-          done
-          exit 1
-
-      - name: Build with Gradle
-        working-directory: examples/android
-        run: |
-          ./gradlew assembleRelease \
-            -Pandroid.injected.build.abi=${{ matrix.abi }}
-
-      - name: Collect libraries
-        run: |
-          mkdir -p package/campello_renderer-android/${{ matrix.abi }}
-          find examples/android/app/build/intermediates/merged_native_libs/release/out/lib/${{ matrix.abi }} -name "*.so" -exec cp {} package/campello_renderer-android/${{ matrix.abi }}/ \; 2>/dev/null || true
+      - name: Build, package and check
+        run: ANDROID_NDK="$ANDROID_HOME/ndk/27.0.12077973" ./package_mobile.sh android ${{ matrix.abi }}
 
       - name: Upload artifact
         uses: actions/upload-artifact@v7
         with:
           name: android-package-${{ matrix.abi }}
           path: package/campello_renderer-android/${{ matrix.abi }}/
+          if-no-files-found: error
 
   # =============================================================================
   # Combine Android packages
@@ -241,11 +196,12 @@ jobs:
 
       - name: Package Android
         run: |
-          mkdir -p package/campello_renderer-android/include
-          cp -r android-parts/android-package-arm64-v8a/* package/campello_renderer-android/ 2>/dev/null || true
-          cp -r android-parts/android-package-armeabi-v7a/* package/campello_renderer-android/ 2>/dev/null || true
-          cp -r android-parts/android-package-x86_64/* package/campello_renderer-android/ 2>/dev/null || true
-          cp -r android-parts/android-package-x86/* package/campello_renderer-android/ 2>/dev/null || true
+          mkdir -p package/campello_renderer-android
+          for abi in arm64-v8a armeabi-v7a x86_64 x86; do
+            mv "android-parts/android-package-$abi" "package/campello_renderer-android/$abi"
+            test -f "package/campello_renderer-android/$abi/shared/lib/libcampello_renderer.so"
+            test -f "package/campello_renderer-android/$abi/static/lib/libcampello_renderer.a"
+          done
           cd package && tar -czf campello_renderer-android.tar.gz campello_renderer-android
 
       - name: Upload combined artifact
