@@ -83,10 +83,6 @@ jobs:
           path: package/campello_renderer-windows.zip
 
   build-macos:
-    # TEMPORARILY OFF: GitHub's macOS runners are too scarce, jobs time out waiting
-    # for one. Delete the `if: false` to turn it back on. Also add it back to
-    # create-release's `needs:`.
-    if: false
     runs-on: macos-latest
     steps:
       - name: Checkout repository
@@ -115,10 +111,6 @@ jobs:
           path: package/campello_renderer-macos.tar.gz
 
   build-ios:
-    # TEMPORARILY OFF: GitHub's macOS runners are too scarce, jobs time out waiting
-    # for one. Delete the `if: false` to turn it back on. Also add it back to
-    # create-release's `needs:`.
-    if: false
     runs-on: macos-latest
     steps:
       - name: Checkout repository
@@ -254,8 +246,7 @@ jobs:
   # Create Release
   # =============================================================================
   create-release:
-    # build-macos and build-ios are off for now: releases have no Apple packages.
-    needs: [build-linux, build-windows, package-android]
+    needs: [build-linux, build-windows, build-macos, build-ios, package-android]
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/')
     steps:

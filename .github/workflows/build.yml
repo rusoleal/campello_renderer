@@ -119,9 +119,6 @@ jobs:
   # macOS Build
   # =============================================================================
   build-macos:
-    # TEMPORARILY OFF: GitHub's macOS runners are too scarce, jobs time out waiting
-    # for one. Delete the `if: false` to turn it back on.
-    if: false
     runs-on: macos-latest
     strategy:
       matrix:
@@ -171,9 +168,6 @@ jobs:
   # iOS Build
   # =============================================================================
   build-ios:
-    # TEMPORARILY OFF: GitHub's macOS runners are too scarce, jobs time out waiting
-    # for one. Delete the `if: false` to turn it back on.
-    if: false
     runs-on: macos-latest
     strategy:
       matrix:

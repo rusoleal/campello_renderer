@@ -11,8 +11,8 @@ Triggered on every push to main/master/develop branches and pull requests.
 **Platforms:**
 - **Linux** (ubuntu-latest) - Builds Debug and Release configurations
 - **Windows** (windows-latest) - Builds x64 Debug and Release
-- **macOS** (macos-latest) - Builds library and example app. **Off for now**: macOS runners are too scarce
-- **iOS** (macos-latest) - Cross-compiles for arm64 devices. **Off for now**, like macOS (and both in releases)
+- **macOS** (macos-latest) - Builds library and example app
+- **iOS** (macos-latest) - Cross-compiles for arm64 devices
 - **Android** (ubuntu-latest) - Builds for all ABIs (arm64-v8a, armeabi-v7a, x86_64, x86)
 
 **Features:**
