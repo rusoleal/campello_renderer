@@ -5,7 +5,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Project Overview
 
 `campello_renderer` (v0.51.0) is a C++20 shared library that provides a 3D rendering layer on top of custom dependencies:
-- **campello_gpu** (v0.46.0) — low-level multiplatform GPU abstraction (Vulkan, Metal, DirectX)
+- **campello_gpu** (v0.48.1) — low-level multiplatform GPU abstraction (Vulkan, Metal, DirectX)
 - **gltf** (v0.13.1) — GLTF/GLB asset loader
 - **campello_procedural** (v0.4.0) — procedural texture graphs (MaterialX nodes, KHR_texture_procedurals), baked on the CPU
 - **campello_image** (v0.13.0) — image decoding (PNG, JPEG, WebP, HDR, OpenEXR); linked privately

@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.53.2] - 2026-12-25
+
+### Changed
+- **campello_gpu 0.48.1** (was 0.46.0). On DirectX, a device that owns its window has three swapchain buffers instead of two, so a frame slightly longer than a refresh no longer leaves an integrated GPU idle at a lower clock: a 1280x720 scene went from about 20 to about 49 fps on an Intel Iris 550 (measured with campello_gpu 0.45.2 and that change).
+
 ## [0.53.1] - 2026-12-24
 
 ### Fixed
