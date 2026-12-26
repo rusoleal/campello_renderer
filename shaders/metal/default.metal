@@ -1227,8 +1227,14 @@ fragment float4 fragmentMain_textured(
 
     // Double-sided rendering: flip normals for back-facing fragments so
     // lighting and refraction treat them as front-facing.
-    if (dot(N, viewDir) < 0.0) N = -N;
-    if (dot(ccN, viewDir) < 0.0) ccN = -ccN;
+    // Back faces of two-sided surfaces are lit as front faces. The face's own
+    // direction decides, not the shading normal's: near a silhouette a smooth
+    // normal leans away from the camera on a face that looks at it, and turning
+    // it round lit a hill's crest from below the ground. (A line has no face:
+    // its normal always turns towards the camera.)
+    float faceSide = dot(faceNormal, viewDir);
+    if (dot(N, viewDir) < 0.0 && dot(N, faceNormal) * faceSide <= 0.0) N = -N;
+    if (dot(ccN, viewDir) < 0.0 && dot(ccN, faceNormal) * faceSide <= 0.0) ccN = -ccN;
 
     float  NdotV   = max(dot(N, viewDir), 0.0001f);
     float  ccNdotV = max(dot(ccN, viewDir), 0.0001f);

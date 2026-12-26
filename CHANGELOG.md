@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+- **No dark lines along silhouettes.** The built-in material turned a normal round whenever it leaned away from the camera, to light the back of two-sided surfaces. Near a silhouette the smooth normal of a face that looks at the camera leans away too, so an upward normal became a downward one: a dark line along the crest of a hill, seen from the side. The face's own direction decides now. Back faces, mirrored ones too, are lit as before. All backends; the embedded Metal shaders have to be rebuilt on a Mac (`build_metal_shaders.sh`).
+- Test: `OffscreenRenderTest.NormalsPastTheSilhouetteKeepTheirLight`.
+
 ## [0.53.4] - 2026-12-26
 
 ### Fixed

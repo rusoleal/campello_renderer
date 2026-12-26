@@ -827,8 +827,13 @@ fn fs_main(vIn: VertexOut, @builtin(front_facing) frontFacing: bool) -> @locatio
     }
 
     let viewDir = normalize(camera.cameraPos.xyz - v.worldPos);
-    if (dot(N, viewDir) < 0.0) {
-        N = -N;  // double-sided: light the back face as a front face
+    // Back faces of two-sided surfaces are lit as front faces. The face's own
+    // direction decides, not the shading normal's: near a silhouette a smooth
+    // normal leans away from the camera on a face that looks at it, and turning
+    // it round lit a hill's crest from below the ground. (A line has no face:
+    // its normal always turns towards the camera.)
+    if (dot(N, viewDir) < 0.0 && dot(N, faceNormal) * dot(faceNormal, viewDir) <= 0.0) {
+        N = -N;
     }
     let NdotV = max(dot(N, viewDir), 0.0001);
 
