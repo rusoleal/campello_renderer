@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.53.3] - 2026-12-26
 
 ### Fixed
 - **Metal: meshes with a vertex layout of their own and a built-in material are drawn right.** Their draws returned before binding the morph buffers that `vertexMain` always reads, so its target count was garbage: vertices all over the screen, or GPU timeouts and restarts. Position-only and wide-line meshes, whose stages don't read them, weren't affected.
