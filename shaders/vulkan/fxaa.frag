@@ -11,12 +11,9 @@ layout(set = 0, binding = 2) uniform FxaaUniforms {
     vec2 _pad;
 } u;
 
-// No vertex-supplied UV — sampling below uses gl_FragCoord directly, same as
-// downsample.frag. fxaa.vert (the shared fullscreen-triangle vertex shader for
-// both pipelines) never outputs one; declaring an unused `in` here left the
-// SPIR-V interface at location 0 mismatched (vec2 input, no matching vertex
-// output), which vkCreateGraphicsPipelines()'s SPIR-V interface validation
-// rejects (VUID-RuntimeSpirv-OpEntryPoint-08743).
+// Normalized target coordinates from fxaa.vert, not gl_FragCoord * rcpFrame:
+// with a render scale the scene texture is smaller than the output.
+layout(location = 0) in vec2 fragUV;
 layout(location = 0) out vec4 outColor;
 
 float fxaaLuma(vec3 rgb) {
@@ -24,14 +21,14 @@ float fxaaLuma(vec3 rgb) {
 }
 
 void main() {
-    vec2 pos = gl_FragCoord.xy;
+    vec2 uv = fragUV;
     vec2 rcpFrame = u.rcpFrame;
 
-    vec3 rgbNW = texture(sampler2D(sceneTexture, sceneSampler), (pos + vec2(-1.0, -1.0)) * rcpFrame).rgb;
-    vec3 rgbNE = texture(sampler2D(sceneTexture, sceneSampler), (pos + vec2( 1.0, -1.0)) * rcpFrame).rgb;
-    vec3 rgbSW = texture(sampler2D(sceneTexture, sceneSampler), (pos + vec2(-1.0,  1.0)) * rcpFrame).rgb;
-    vec3 rgbSE = texture(sampler2D(sceneTexture, sceneSampler), (pos + vec2( 1.0,  1.0)) * rcpFrame).rgb;
-    vec3 rgbM  = texture(sampler2D(sceneTexture, sceneSampler), pos * rcpFrame).rgb;
+    vec3 rgbNW = texture(sampler2D(sceneTexture, sceneSampler), uv + vec2(-1.0, -1.0) * rcpFrame).rgb;
+    vec3 rgbNE = texture(sampler2D(sceneTexture, sceneSampler), uv + vec2( 1.0, -1.0) * rcpFrame).rgb;
+    vec3 rgbSW = texture(sampler2D(sceneTexture, sceneSampler), uv + vec2(-1.0,  1.0) * rcpFrame).rgb;
+    vec3 rgbSE = texture(sampler2D(sceneTexture, sceneSampler), uv + vec2( 1.0,  1.0) * rcpFrame).rgb;
+    vec3 rgbM  = texture(sampler2D(sceneTexture, sceneSampler), uv).rgb;
 
     float lumaNW = fxaaLuma(rgbNW);
     float lumaNE = fxaaLuma(rgbNE);
@@ -56,12 +53,12 @@ void main() {
     dir = clamp(dir * rcpDirMin, vec2(-8.0), vec2(8.0)) * rcpFrame;
 
     vec3 rgbA = 0.5 * (
-        texture(sampler2D(sceneTexture, sceneSampler), (pos + dir * (1.0/3.0 - 0.5)) * rcpFrame).rgb +
-        texture(sampler2D(sceneTexture, sceneSampler), (pos + dir * (2.0/3.0 - 0.5)) * rcpFrame).rgb);
+        texture(sampler2D(sceneTexture, sceneSampler), uv + dir * (1.0/3.0 - 0.5)).rgb +
+        texture(sampler2D(sceneTexture, sceneSampler), uv + dir * (2.0/3.0 - 0.5)).rgb);
 
     vec3 rgbB = rgbA * 0.5 + 0.25 * (
-        texture(sampler2D(sceneTexture, sceneSampler), (pos + dir * -0.5) * rcpFrame).rgb +
-        texture(sampler2D(sceneTexture, sceneSampler), (pos + dir *  0.5) * rcpFrame).rgb);
+        texture(sampler2D(sceneTexture, sceneSampler), uv + dir * -0.5).rgb +
+        texture(sampler2D(sceneTexture, sceneSampler), uv + dir *  0.5).rgb);
 
     float lumaB = fxaaLuma(rgbB);
     if (lumaB < lumaMin || lumaB > lumaMax) {

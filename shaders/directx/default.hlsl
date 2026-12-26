@@ -1294,8 +1294,9 @@ static float fxaaLuma(float3 rgb)
 
 float4 fxaaPixel(FxaaOut input) : SV_Target
 {
-    float2 pos = input.position.xy;
-    float2 uv = pos * rcpFrame;
+    // Not SV_Position * rcpFrame: with a render scale the scene texture is
+    // smaller than the output.
+    float2 uv = input.uv;
 
     float3 rgbNW = sceneTexture.Sample(sceneSampler, uv + float2(-rcpFrame.x, -rcpFrame.y)).rgb;
     float3 rgbNE = sceneTexture.Sample(sceneSampler, uv + float2( rcpFrame.x, -rcpFrame.y)).rgb;

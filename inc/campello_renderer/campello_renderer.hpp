@@ -1830,6 +1830,9 @@ namespace systems::leal::campello_renderer {
         /// Mesh pipelines created so far (cache size; for statistics and tests).
         size_t meshPipelineCount() const { return meshPipelineCache.size(); }
 
+        /// FXAA: smooths edges in a pass over the finished frame. With a render
+        /// scale (setRenderScale()) the same pass scales the frame up. Not used
+        /// with TAA or SSAA. Default off.
         void setFxaaEnabled(bool enabled);
         /// Temporal anti-aliasing (render(RenderScene, view), where
         /// supportsGBuffer()): each frame's projection is jittered by a
@@ -1924,7 +1927,7 @@ namespace systems::leal::campello_renderer {
         /// scaled up to the output: with setTemporalAntiAliasing() on, by
         /// the temporal upscaler (the frames' jittered samples accumulated at
         /// the output size along the motion vectors: detail close to native
-        /// resolution after a few frames), else bilinearly. Ignored while
+        /// resolution after a few frames), else bilinearly (through FXAA when it's on). Ignored while
         /// SSAA is on (setSsaaScale() > 1).
         void setRenderScale(float scale);
         float getRenderScale() const { return renderScale; }
