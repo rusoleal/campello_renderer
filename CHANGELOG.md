@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.53.4] - 2026-12-26
+
+### Fixed
+- **FXAA works with a render scale.** `setFxaaEnabled()` did nothing while `setRenderScale()` was below 1: the plain bilinear scale up replaced it. Its pass now smooths the reduced frame and scales it up in one. Apps that had both on get smoother edges, for about 0.5 ms a frame at 2560x1440 on an Intel Iris 550 (render scale 0.5). With TAA or SSAA on, nothing changes.
+- **Vulkan: FXAA smooths edges.** Its samples along an edge were scaled by the pixel size twice, so they all fell on nearly the same point and the pass had almost no effect.
+- Test: `OffscreenRenderTest.FxaaSmoothsAScaledFrame`.
+
 ## [0.53.3] - 2026-12-26
 
 ### Fixed

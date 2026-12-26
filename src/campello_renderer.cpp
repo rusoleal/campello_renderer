@@ -12208,7 +12208,9 @@ void Renderer::render(const RenderScene& scene,
     const bool useTaa = taaFrameActive && sceneColorView[currentFrameIndex] && sceneColorTexture[currentFrameIndex] &&
                         gbufferTargets.motion;
     bool useSsaa = !activeProgramPass && !useTaa && (sceneTargetWidth() != renderWidth || sceneTargetHeight() != renderHeight) &&
-                   pipelineDownsample && downsampleBindGroupLayout && sceneColorView[currentFrameIndex];
+                   pipelineDownsample && downsampleBindGroupLayout && sceneColorView[currentFrameIndex] &&
+                   // With a render scale, FXAA's pass smooths and scales up in one.
+                   !(fxaaEnabled && ssaaScale <= 1.0f && pipelineFxaa && fxaaBindGroupLayout);
     bool useFxaa = !activeProgramPass && fxaaEnabled && !useSsaa && !useTaa && pipelineFxaa && fxaaBindGroupLayout && sceneColorView[currentFrameIndex];
     bool useIntermediate = useSsaa || useFxaa || useTaa;
 
@@ -12774,8 +12776,8 @@ void Renderer::render(const RenderScene& scene,
         }
         if (fxaaUniformBuffer[currentFrameIndex]) {
             float fxaaData[4] = {
-                1.0f / (float)renderWidth,
-                1.0f / (float)renderHeight,
+                1.0f / (float)sceneTargetWidth(),
+                1.0f / (float)sceneTargetHeight(),
                 0.0f, 0.0f
             };
             fxaaUniformBuffer[currentFrameIndex]->upload(0, 16, fxaaData);

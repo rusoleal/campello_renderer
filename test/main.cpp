@@ -140,7 +140,7 @@ static const char *kGltfWithBasisuTexture = R"({
 // ---------------------------------------------------------------------------
 
 TEST(VersionTest, ReturnsExpectedVersion) {
-    EXPECT_EQ(systems::leal::campello_renderer::getVersion(), "0.53.3");
+    EXPECT_EQ(systems::leal::campello_renderer::getVersion(), "0.53.4");
 }
 
 TEST(VersionTest, VersionIsNonEmpty) {
@@ -6292,6 +6292,82 @@ TEST_F(OffscreenRenderTest, MetalFxUpscalingRecoversDetail) {
     if (!device) GTEST_SKIP() << "No GPU device available";
     if (!device->supportsTemporalUpscaler()) GTEST_SKIP() << "No MetalFX on this device";
     temporalUpscalingRecoversDetail(Upscaler::metalFX);
+}
+
+// FXAA with a render scale (no TAA): its pass smooths the reduced frame and
+// scales it up. The picture still fills the output (not a corner of it), and
+// its edges differ from the plain bilinear scale up.
+TEST_F(OffscreenRenderTest, FxaaSmoothsAScaledFrame) {
+    if (!device) GTEST_SKIP() << "No GPU device available";
+    namespace GPU = systems::leal::campello_gpu;
+    auto sceneAsset = GLTF::loadGLTF(kGltfTriangleWithData, kNoOpLoader);
+    ASSERT_NE(sceneAsset, nullptr);
+    renderer->setAsset(sceneAsset);
+    renderer->resize(64, 64);
+    renderer->createDefaultPipelines(GPU::PixelFormat::rgba8unorm);
+    renderer->setSkyboxEnabled(false);
+    renderer->setClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    namespace VM = systems::leal::vector_math;
+    auto materials = GLTF::loadGLTF(R"({"asset": {"version": "2.0"}, "extensionsUsed": ["KHR_materials_unlit"],
+        "materials": [{"pbrMetallicRoughness": {"baseColorFactor": [1, 1, 1, 1]}, "extensions": {"KHR_materials_unlit": {}}}]})",
+                                    kNoOpLoader);
+    GpuMaterial* white = renderer->uploadMaterial((*materials->materials)[0], *materials);
+    white->doubleSided = true;
+    std::vector<float> positions = {-0.6f, -0.5f, 0.0f, 0.55f, -0.35f, 0.0f, -0.1f, 0.6f, 0.0f};
+    std::vector<uint32_t> indices = {0, 1, 2};
+    GpuMesh triangle;
+    triangle.vertexBuffers[Renderer::VERTEX_SLOT_POSITION] =
+        device->createBuffer(positions.size() * 4, GPU::BufferUsage::vertex, positions.data());
+    triangle.indexBuffer = device->createBuffer(indices.size() * 4, GPU::BufferUsage::index, indices.data());
+    triangle.indexCount = 3;
+    triangle.indexFormat = GPU::IndexFormat::uint32;
+    triangle.vertexCount = 3;
+    triangle.layout = &VertexLayout::positionOnly();
+    triangle.setBoundsFromPositions(positions.data(), 3);
+    RenderScene scene;
+    scene.camera.view = VM::Matrix4<double>::lookAt(VM::Vector3<double>(0.0, 0.0, 2.5), VM::Vector3<double>(0.0, 0.0, 0.0),
+                                                    VM::Vector3<double>(0.0, 1.0, 0.0));
+    scene.camera.projection = VM::Matrix4<double>::perspective(40.0 * 3.14159265358979323846 / 180.0, 1.0, 0.1, 100.0);
+    scene.camera.position = VM::Vector3<double>(0.0, 0.0, 2.5);
+    DrawCall draw;
+    draw.mesh = &triangle;
+    draw.material = white;
+    draw.worldTransform = VM::Matrix4<double>::identity();
+    scene.opaque.push_back(draw);
+    auto tex = makeOffscreenTexture(64, 64);
+    auto view = tex->createView(GPU::PixelFormat::rgba8unorm, 1);
+    renderer->setRenderScale(0.5f);
+    auto draw64 = [&](bool fxaa) {
+        renderer->setFxaaEnabled(fxaa);
+        renderer->render(scene, view);
+        return readBackPixels(tex);
+    };
+    const auto plain = draw64(false);
+    const auto smooth = draw64(true);
+    renderer->setFxaaEnabled(false);
+    renderer->setRenderScale(1.0f);
+    white->doubleSided = false;
+    // Light and its centre in each picture.
+    auto measure = [](const std::vector<uint8_t>& pixels) {
+        std::array<double, 3> m{};
+        for (size_t i = 0; i < pixels.size() / 4; ++i) {
+            m[0] += pixels[i * 4];
+            m[1] += pixels[i * 4] * double(i % 64);
+            m[2] += pixels[i * 4] * double(i / 64);
+        }
+        if (m[0] > 0) { m[1] /= m[0]; m[2] /= m[0]; }
+        return m;
+    };
+    const auto a = measure(plain), b = measure(smooth);
+    int changed = 0;
+    for (size_t i = 0; i < plain.size(); i += 4) changed += std::abs(int(plain[i]) - int(smooth[i])) > 8;
+    std::printf("[Fxaa] half scale: light %.0f / %.0f, centre %.1f %.1f / %.1f %.1f, %d pixels smoothed\n",
+                a[0], b[0], a[1], a[2], b[1], b[2], changed);
+    ASSERT_GT(a[0], 0.0);
+    EXPECT_NEAR(b[0] / a[0], 1.0, 0.05) << "the same picture size";
+    EXPECT_NEAR(b[1], a[1], 1.0);
+    EXPECT_NEAR(b[2], a[2], 1.0);
+    EXPECT_GT(changed, 10) << "FXAA runs below full scale";
 }
 
 // Upscaler::metalFX where it isn't supported, or at a ratio MetalFX
