@@ -9958,6 +9958,139 @@ TEST_F(OffscreenRenderTest, PositionOnlyMeshMatchesExplicitNormals) {
     }
 }
 
+// A mesh with a vertex layout of its own (compact attributes) and a built-in
+// material: drawn as with the standard layout. Metal's vertexMain also reads
+// the morph buffers, which such draws once left unbound: a garbage target
+// count threw the vertices about or hung the GPU. What an unbound buffer holds
+// varies, so run it with MTL_DEBUG_LAYER=1 to catch that every time.
+TEST_F(OffscreenRenderTest, ACustomLayoutMeshMatchesTheStandardLayout) {
+    if (!device) GTEST_SKIP() << "No GPU device available";
+    namespace GPU = systems::leal::campello_gpu;
+    namespace VM = systems::leal::vector_math;
+    auto asset = GLTF::loadGLTF(kGltfTriangleWithData, kNoOpLoader);
+    ASSERT_NE(asset, nullptr);
+    renderer->setAsset(asset);
+    renderer->resize(64, 64);
+    renderer->createDefaultPipelines(GPU::PixelFormat::rgba8unorm);
+    renderer->setClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    renderer->setSkyboxEnabled(false);
+
+    // The standard attributes, with normals, tangents, texture coordinates and colours in fewer bytes.
+    using S = VertexSemantic;
+    using C = GPU::ComponentType;
+    using A = GPU::AccessorType;
+    static const VertexLayout compact{{{S::position, C::ctFloat, A::acVec3, false},
+                                       {S::normal, C::ctByte, A::acVec4, true},
+                                       {S::texcoord0, C::ctUnsignedShort, A::acVec2, true},
+                                       {S::tangent, C::ctByte, A::acVec4, true},
+                                       {S::joints, C::ctUnsignedByte, A::acVec4, false},
+                                       {S::weights, C::ctUnsignedByte, A::acVec4, true},
+                                       {S::color0, C::ctUnsignedShort, A::acVec4, true},
+                                       {S::texcoord1, C::ctUnsignedShort, A::acVec2, true}}};
+    if (!renderer->supportsVertexLayout(compact)) GTEST_SKIP() << "No custom layouts on this backend";
+
+    float positions[] = {-0.5f, -0.5f, 0.0f, 0.5f, -0.5f, 0.0f, 0.5f, 0.5f, 0.0f, -0.5f, 0.5f, 0.0f};
+    float normals[] = {0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1};
+    int8_t compactNormals[] = {0, 0, 127, 0, 0, 0, 127, 0, 0, 0, 127, 0, 0, 0, 127, 0};
+    uint8_t zeros[32] = {};
+    uint16_t white[16];
+    std::fill(std::begin(white), std::end(white), uint16_t(65535));
+    uint32_t indices[] = {0, 1, 2, 0, 2, 3};
+    const auto vertexBuffer = [&](auto& data) { return device->createBuffer(sizeof(data), GPU::BufferUsage::vertex, data); };
+    const auto makeQuad = [&](bool custom) {
+        GpuMesh mesh;
+        mesh.vertexBuffers[Renderer::VERTEX_SLOT_POSITION] = vertexBuffer(positions);
+        mesh.vertexBuffers[Renderer::VERTEX_SLOT_NORMAL] = custom ? vertexBuffer(compactNormals) : vertexBuffer(normals);
+        if (custom) {
+            const auto zero = vertexBuffer(zeros);
+            for (auto slot : {S::texcoord0, S::tangent, S::joints, S::weights, S::texcoord1}) {
+                mesh.vertexBuffers[(size_t)slot] = zero;
+            }
+            mesh.vertexBuffers[Renderer::VERTEX_SLOT_COLOR0] = vertexBuffer(white);
+            mesh.layout = &compact;
+        }
+        mesh.indexBuffer = device->createBuffer(sizeof(indices), GPU::BufferUsage::index, indices);
+        mesh.indexCount = 6;
+        mesh.indexFormat = GPU::IndexFormat::uint32;
+        mesh.vertexCount = 4;
+        return mesh;
+    };
+
+    namespace GLTF_NS = systems::leal::gltf;
+    GLTF_NS::Material plain("", nullptr, nullptr, nullptr, nullptr, VM::Vector3<double>(0.0, 0.0, 0.0),
+                            GLTF_NS::AlphaMode::opaque, 0.5, false, false, 1.0, 1.5, 0.0);
+    GpuMaterial* material = renderer->uploadMaterial(plain, *asset);
+    ASSERT_NE(material, nullptr);
+
+    const auto draw = [&](GpuMesh& mesh) {
+        auto tex = makeOffscreenTexture(64, 64);
+        auto view = tex->createView(GPU::PixelFormat::rgba8unorm, 1);
+        RenderScene scene;
+        scene.camera.view = VM::Matrix4<double>::lookAt(VM::Vector3<double>(0.0, 0.0, 3.0),
+                                                        VM::Vector3<double>(0.0, 0.0, 0.0),
+                                                        VM::Vector3<double>(0.0, 1.0, 0.0));
+        scene.camera.projection =
+            VM::Matrix4<double>::perspective(60.0 * 3.14159265358979323846 / 180.0, 1.0, 0.1, 100.0);
+        scene.camera.position = VM::Vector3<double>(0.0, 0.0, 3.0);
+        DrawCall call;
+        call.mesh = &mesh;
+        call.material = material;
+        call.worldTransform = VM::Matrix4<double>::identity();
+        call.instanceCount = 1;
+        scene.opaque.push_back(call);
+        renderer->render(scene, view);
+        return readBackPixels(tex);
+    };
+
+    GpuMesh standard = makeQuad(false);
+    GpuMesh custom = makeQuad(true);
+    const auto expected = draw(standard);
+    const auto actual = draw(custom);
+    const size_t centre = (32 * 64 + 32) * 4;
+    ASSERT_GT(expected[centre] + expected[centre + 1] + expected[centre + 2], 30);
+    ASSERT_EQ(expected.size(), actual.size());
+    int different = 0;
+    for (size_t i = 0; i < expected.size(); ++i) different += std::abs(int(expected[i]) - int(actual[i])) > 3;
+    EXPECT_EQ(different, 0);
+}
+
+#if defined(CAMPELLO_RENDERER_SHADER_HEADERS) && defined(__APPLE__)
+// The committed Metal libraries load on the oldest systems supported, whatever
+// Xcode built them: an older device refuses a library made for a newer system
+// or Metal version, and then draws nothing.
+TEST(EmbeddedMetalShaders, TargetTheOldestSystemsSupported) {
+    for (const char* name : {"metal_default.h", "metal_denoiser.h", "metal_ddgi.h", "metal_path_tracer.h", "metal_rt_effects.h"}) {
+        std::ifstream file(std::string(CAMPELLO_RENDERER_SHADER_HEADERS) + "/" + name);
+        if (!file) GTEST_SKIP() << "No source checkout on this device";
+        const std::string text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+        int libraries = 0;
+        for (size_t at = text.find("[] = {"); at != std::string::npos; at = text.find("[] = {", at + 1)) {
+            const size_t end = text.find("};", at);
+            ASSERT_NE(end, std::string::npos) << name;
+            std::vector<uint8_t> bytes;
+            for (size_t x = text.find("0x", at); x != std::string::npos && x < end; x = text.find("0x", x + 4)) {
+                bytes.push_back((uint8_t)std::stoi(text.substr(x + 2, 2), nullptr, 16));
+            }
+            if (bytes.empty()) continue;  // no ray tracing in the Simulator
+            ++libraries;
+            // Header: "MTLB", platform and format versions, then the system (byte 11) and its version.
+            ASSERT_GT(bytes.size(), 16u) << name;
+            ASSERT_EQ(std::string(bytes.begin(), bytes.begin() + 4), "MTLB") << name;
+            const int system = bytes[11], version = bytes[12] | bytes[13] << 8;
+            const bool mac = system == 0x81;
+            EXPECT_LE(version, mac ? 13 : 16) << name << (mac ? ", macOS" : ", iOS");
+            // Each function's VERS tag: AIR version, then the Metal language version.
+            const std::string tag = "VERS";
+            auto it = std::search(bytes.begin(), bytes.end(), tag.begin(), tag.end());
+            ASSERT_GT(bytes.end() - it, 14) << name;
+            const int major = it[10] | it[11] << 8, minor = it[12] | it[13] << 8;
+            EXPECT_LE(major * 10 + minor, 30) << name << (mac ? ", macOS" : ", iOS") << ": Metal " << major << "." << minor;
+        }
+        EXPECT_GE(libraries, 2) << name;
+    }
+}
+#endif
+
 // KHR_texture_transform per texture: a quad whose emissive, metallic-
 // roughness and occlusion textures are a 2x1 image, red | green, each with a
 // transform that keeps only its right (green) half: offset (0.5, 0), scale

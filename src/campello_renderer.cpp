@@ -13260,6 +13260,17 @@ void Renderer::renderPrimitive(
     if (vb[VERTEX_SLOT_POSITION]) {
         bindMeshBuffer(rpe, VERTEX_SLOT_POSITION, vb[VERTEX_SLOT_POSITION], 0);
     }
+    // No morph data: the zero-weight default makes the shader's blend loop a
+    // no-op. Before the custom layout's early return: on Metal, vertexMain
+    // declares buffers 21 to 23 whatever the vertex layout, and an unbound
+    // MorphInfo has a garbage target count (exploded vertices, GPU timeouts).
+    if (defaultMorphInfoBuffer) {
+        bindMeshBuffer(rpe, VERTEX_SLOT_MORPH_INFO, defaultMorphInfoBuffer, 0);
+    }
+    if (fallbackTangentBuffer) {
+        bindMeshBuffer(rpe, VERTEX_SLOT_MORPH_POSITION, fallbackTangentBuffer, 0);
+        bindMeshBuffer(rpe, VERTEX_SLOT_MORPH_NORMAL, fallbackTangentBuffer, 0);
+    }
     if (customLayout) {
         // Exactly the layout's attributes (bindMeshBuffer() maps them to the
         // pipeline's slots and skips those it doesn't read); no fallbacks.
@@ -13304,7 +13315,7 @@ void Renderer::renderPrimitive(
     }
     // COLOR_0 (float4) / TEXCOORD_1 (float2) when the app filled them in
     // (uploadMesh() doesn't), else the same white/zero fallbacks the glTF
-    // path uses, so the shader reads spec-correct defaults. No morph data.
+    // path uses, so the shader reads spec-correct defaults.
     if (vb[VERTEX_SLOT_COLOR0]) {
         bindMeshBuffer(rpe, VERTEX_SLOT_COLOR0, vb[VERTEX_SLOT_COLOR0], 0);
     } else if (fallbackColor0Buffer) {
@@ -13314,16 +13325,6 @@ void Renderer::renderPrimitive(
         bindMeshBuffer(rpe, VERTEX_SLOT_TEXCOORD1, vb[VERTEX_SLOT_TEXCOORD1], 0);
     } else if (fallbackTexCoord1Buffer) {
         bindMeshBuffer(rpe, VERTEX_SLOT_TEXCOORD1, fallbackTexCoord1Buffer, 0);
-    }
-    // bind the zero-weight default so the shader's blend loop is a no-op
-    // (buffer 21 is a non-pointer `constant` reference — Metal requires
-    // something valid bound there regardless of whether it's used).
-    if (defaultMorphInfoBuffer) {
-        bindMeshBuffer(rpe, VERTEX_SLOT_MORPH_INFO, defaultMorphInfoBuffer, 0);
-    }
-    if (fallbackTangentBuffer) {
-        bindMeshBuffer(rpe, VERTEX_SLOT_MORPH_POSITION, fallbackTangentBuffer, 0);
-        bindMeshBuffer(rpe, VERTEX_SLOT_MORPH_NORMAL, fallbackTangentBuffer, 0);
     }
 
     // --- 7. Draw ---

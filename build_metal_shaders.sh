@@ -5,19 +5,27 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SHADER_DIR="$SCRIPT_DIR/shaders/metal"
 OUT_HEADER="$SCRIPT_DIR/src/shaders/metal_default.h"
 
+# The language and the oldest systems, always given: by default they are the
+# newest Xcode's (Metal 4.0 and iOS 26 with Xcode 26), and older devices refuse
+# such a library: no pipelines, nothing drawn.
+STD="-std=metal3.0"
+MIN_macosx="-mmacosx-version-min=13.0"
+MIN_iphoneos="-mios-version-min=16.0"
+MIN_iphonesimulator="-mios-simulator-version-min=16.0"
+
 # ---------------------------------------------------------------------------
 # Compile Metal → AIR → metallib for three SDK targets
 # ---------------------------------------------------------------------------
 echo "Compiling: default.metal → macOS"
-xcrun -sdk macosx metal -I "$SCRIPT_DIR/inc" -c "$SHADER_DIR/default.metal" -o "$SHADER_DIR/default_macos.air"
+xcrun -sdk macosx metal $STD $MIN_macosx -I "$SCRIPT_DIR/inc" -c "$SHADER_DIR/default.metal" -o "$SHADER_DIR/default_macos.air"
 xcrun -sdk macosx metallib "$SHADER_DIR/default_macos.air" -o "$SHADER_DIR/default_macos.metallib"
 
 echo "Compiling: default.metal → iOS simulator"
-xcrun -sdk iphonesimulator metal -I "$SCRIPT_DIR/inc" -c "$SHADER_DIR/default.metal" -o "$SHADER_DIR/default_iossim.air"
+xcrun -sdk iphonesimulator metal $STD $MIN_iphonesimulator -I "$SCRIPT_DIR/inc" -c "$SHADER_DIR/default.metal" -o "$SHADER_DIR/default_iossim.air"
 xcrun -sdk iphonesimulator metallib "$SHADER_DIR/default_iossim.air" -o "$SHADER_DIR/default_iossim.metallib"
 
 echo "Compiling: default.metal → iOS device"
-xcrun -sdk iphoneos metal -I "$SCRIPT_DIR/inc" -c "$SHADER_DIR/default.metal" -o "$SHADER_DIR/default_ios.air"
+xcrun -sdk iphoneos metal $STD $MIN_iphoneos -I "$SCRIPT_DIR/inc" -c "$SHADER_DIR/default.metal" -o "$SHADER_DIR/default_ios.air"
 xcrun -sdk iphoneos metallib "$SHADER_DIR/default_ios.air" -o "$SHADER_DIR/default_ios.metallib"
 
 # ---------------------------------------------------------------------------
@@ -94,10 +102,10 @@ PYEOF
 # ---------------------------------------------------------------------------
 PT_HEADER="$SCRIPT_DIR/src/shaders/metal_path_tracer.h"
 echo "Compiling: path_tracer.metal → macOS"
-xcrun -sdk macosx metal -std=metal3.0 -c "$SHADER_DIR/path_tracer.metal" -o "$SHADER_DIR/path_tracer_macos.air"
+xcrun -sdk macosx metal $STD $MIN_macosx -c "$SHADER_DIR/path_tracer.metal" -o "$SHADER_DIR/path_tracer_macos.air"
 xcrun -sdk macosx metallib "$SHADER_DIR/path_tracer_macos.air" -o "$SHADER_DIR/path_tracer_macos.metallib"
 echo "Compiling: path_tracer.metal → iOS device"
-xcrun -sdk iphoneos metal -std=metal3.0 -c "$SHADER_DIR/path_tracer.metal" -o "$SHADER_DIR/path_tracer_ios.air"
+xcrun -sdk iphoneos metal $STD $MIN_iphoneos -c "$SHADER_DIR/path_tracer.metal" -o "$SHADER_DIR/path_tracer_ios.air"
 xcrun -sdk iphoneos metallib "$SHADER_DIR/path_tracer_ios.air" -o "$SHADER_DIR/path_tracer_ios.metallib"
 python3 - "$SHADER_DIR/path_tracer_macos.metallib" "$SHADER_DIR/path_tracer_ios.metallib" "$PT_HEADER" <<'PYEOF'
 import sys
@@ -141,10 +149,10 @@ PYEOF
 # ---------------------------------------------------------------------------
 RT_HEADER="$SCRIPT_DIR/src/shaders/metal_rt_effects.h"
 echo "Compiling: rt_effects.metal → macOS"
-xcrun -sdk macosx metal -std=metal3.0 -c "$SHADER_DIR/rt_effects.metal" -o "$SHADER_DIR/rt_effects_macos.air"
+xcrun -sdk macosx metal $STD $MIN_macosx -c "$SHADER_DIR/rt_effects.metal" -o "$SHADER_DIR/rt_effects_macos.air"
 xcrun -sdk macosx metallib "$SHADER_DIR/rt_effects_macos.air" -o "$SHADER_DIR/rt_effects_macos.metallib"
 echo "Compiling: rt_effects.metal → iOS device"
-xcrun -sdk iphoneos metal -std=metal3.0 -c "$SHADER_DIR/rt_effects.metal" -o "$SHADER_DIR/rt_effects_ios.air"
+xcrun -sdk iphoneos metal $STD $MIN_iphoneos -c "$SHADER_DIR/rt_effects.metal" -o "$SHADER_DIR/rt_effects_ios.air"
 xcrun -sdk iphoneos metallib "$SHADER_DIR/rt_effects_ios.air" -o "$SHADER_DIR/rt_effects_ios.metallib"
 python3 - "$SHADER_DIR/rt_effects_macos.metallib" "$SHADER_DIR/rt_effects_ios.metallib" "$RT_HEADER" <<'PYEOF'
 import sys
@@ -191,7 +199,7 @@ DN_HEADER="$SCRIPT_DIR/src/shaders/metal_denoiser.h"
 for target in macosx:macos iphonesimulator:iossim iphoneos:ios; do
     sdk="${target%%:*}"; name="${target##*:}"
     echo "Compiling: denoiser.metal → $name"
-    xcrun -sdk "$sdk" metal -c "$SHADER_DIR/denoiser.metal" -o "$SHADER_DIR/denoiser_$name.air"
+    min="MIN_$sdk"; xcrun -sdk "$sdk" metal $STD ${!min} -c "$SHADER_DIR/denoiser.metal" -o "$SHADER_DIR/denoiser_$name.air"
     xcrun -sdk "$sdk" metallib "$SHADER_DIR/denoiser_$name.air" -o "$SHADER_DIR/denoiser_$name.metallib"
 done
 python3 - "$SHADER_DIR/denoiser_macos.metallib" "$SHADER_DIR/denoiser_iossim.metallib" "$SHADER_DIR/denoiser_ios.metallib" "$DN_HEADER" <<'PYEOF'
@@ -241,7 +249,7 @@ DG_HEADER="$SCRIPT_DIR/src/shaders/metal_ddgi.h"
 for target in macosx:macos iphonesimulator:iossim iphoneos:ios; do
     sdk="${target%%:*}"; name="${target##*:}"
     echo "Compiling: ddgi.metal → $name"
-    xcrun -sdk "$sdk" metal -c "$SHADER_DIR/ddgi.metal" -o "$SHADER_DIR/ddgi_$name.air"
+    min="MIN_$sdk"; xcrun -sdk "$sdk" metal $STD ${!min} -c "$SHADER_DIR/ddgi.metal" -o "$SHADER_DIR/ddgi_$name.air"
     xcrun -sdk "$sdk" metallib "$SHADER_DIR/ddgi_$name.air" -o "$SHADER_DIR/ddgi_$name.metallib"
 done
 python3 - "$SHADER_DIR/ddgi_macos.metallib" "$SHADER_DIR/ddgi_iossim.metallib" "$SHADER_DIR/ddgi_ios.metallib" "$DG_HEADER" <<'PYEOF'

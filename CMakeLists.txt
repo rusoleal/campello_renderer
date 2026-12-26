@@ -239,6 +239,8 @@ if(CAMPELLO_RENDERER_BUILD_TEST)
         campello_image::campello_image  # test/image_decoder.cpp; linked privately by the library
         gtest
     )
+    # The embedded Metal shaders' target systems (EmbeddedMetalShaders tests).
+    target_compile_definitions(${PROJECT_NAME}_test PRIVATE CAMPELLO_RENDERER_SHADER_HEADERS="${CMAKE_CURRENT_SOURCE_DIR}/src/shaders")
     # ecs.hpp's tests need campello_core (header-only), which isn't fetched:
     # -DCAMPELLO_RENDERER_TEST_CORE_DIR=<campello_core checkout> adds them.
     set(CAMPELLO_RENDERER_TEST_CORE_DIR "" CACHE PATH "campello_core checkout for the ecs.hpp tests (empty: not built)")
