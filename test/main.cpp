@@ -10476,3 +10476,78 @@ TEST_F(OffscreenRenderTest, AMeshWithoutNormalsIsShadedWithFlatNormals) {
         EXPECT_NEAR(withoutNormals[i + c], withNormals[i + c], 3) << "channel " << c;
     }
 }
+
+// A smooth normal that leans away from the camera on a face that looks at it
+// (a hill's crest, seen from the side) keeps the light of its own side. It
+// was turned round towards the camera as if the face were a back face, so an
+// upward normal became a downward one: a dark line along the crest.
+TEST_F(OffscreenRenderTest, NormalsPastTheSilhouetteKeepTheirLight) {
+    if (!device) GTEST_SKIP() << "No GPU device available";
+    namespace GPU = systems::leal::campello_gpu;
+    namespace VM = systems::leal::vector_math;
+    auto asset = GLTF::loadGLTF(kGltfTriangleWithData, kNoOpLoader);
+    ASSERT_NE(asset, nullptr);
+    renderer->setAsset(asset);
+    renderer->resize(64, 64);
+    renderer->createDefaultPipelines(GPU::PixelFormat::rgba8unorm);
+    renderer->setClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    renderer->setSkyboxEnabled(false);
+    renderer->setIBLEnabled(false);
+    auto materials = GLTF::loadGLTF(R"({"asset": {"version": "2.0"}, "materials": [{"doubleSided": true,
+        "pbrMetallicRoughness": {"baseColorFactor": [0.5, 0.5, 0.5, 1], "metallicFactor": 0, "roughnessFactor": 1}}]})",
+                                    kNoOpLoader);
+    GpuMaterial* material = renderer->uploadMaterial((*materials->materials)[0], *materials);
+    ASSERT_NE(material, nullptr);
+
+    // A square facing +z with `normal` at every corner, seen from `eye`, in light that travels along `light`.
+    auto brightness = [&](std::array<float, 3> normal, VM::Vector3<double> eye, VM::Vector3<double> light, double scaleX) {
+        std::vector<float> positions = {-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0};
+        std::vector<float> normals;
+        for (int i = 0; i < 4; ++i) normals.insert(normals.end(), normal.begin(), normal.end());
+        std::vector<uint32_t> indices = {0, 1, 2, 0, 2, 3};
+        GpuMesh quad;
+        quad.vertexBuffers[Renderer::VERTEX_SLOT_POSITION] = device->createBuffer(positions.size() * 4, GPU::BufferUsage::vertex, positions.data());
+        quad.vertexBuffers[Renderer::VERTEX_SLOT_NORMAL] = device->createBuffer(normals.size() * 4, GPU::BufferUsage::vertex, normals.data());
+        quad.indexBuffer = device->createBuffer(indices.size() * 4, GPU::BufferUsage::index, indices.data());
+        quad.indexCount = 6;
+        quad.indexFormat = GPU::IndexFormat::uint32;
+        quad.vertexCount = 4;
+        quad.layout = nullptr;
+        quad.setBoundsFromPositions(positions.data(), 4);
+        RenderScene scene;
+        scene.camera.position = eye;
+        scene.camera.view = VM::Matrix4<double>::lookAt(eye, VM::Vector3<double>(0.0, 0.0, 0.0), VM::Vector3<double>(1.0, 0.0, 0.0));
+        scene.camera.projection = VM::Matrix4<double>::perspective(40.0 * 3.14159265358979323846 / 180.0, 1.0, 0.1, 100.0);
+        LightData sun;
+        sun.direction = light;
+        sun.color = VM::Vector3<double>(1.0, 1.0, 1.0);
+        sun.intensity = 2.0f;
+        scene.lights.push_back(sun);
+        DrawCall draw;
+        draw.mesh = &quad;
+        draw.material = material;
+        draw.worldTransform = VM::Matrix4<double>::identity();
+        draw.worldTransform.data[0] = scaleX;
+        scene.opaque.push_back(draw);
+        auto tex = makeOffscreenTexture(64, 64);
+        auto view = tex->createView(GPU::PixelFormat::rgba8unorm, 1);
+        renderer->render(scene, view);
+        const auto pixels = readBackPixels(tex);
+        return int(pixels[(32 * 64 + 32) * 4]);
+    };
+
+    // Seen almost edge-on, as the crest of a hill, in light from above.
+    const VM::Vector3<double> low(0.0, -2.5, 0.3), down(0.0, 0.0, -1.0);
+    const int towards = brightness({0.0f, -0.25f, 0.968f}, low, down, 1.0);
+    const int away = brightness({0.0f, 0.25f, 0.968f}, low, down, 1.0);
+    EXPECT_GT(towards, 120) << "lit from above";
+    EXPECT_NEAR(away, towards, 12) << "the same surface, its normal a little past the silhouette";
+
+    // Real back faces are still lit from the side they are seen from, mirrored ones too.
+    const VM::Vector3<double> behind(0.0, 0.0, -2.5), forward(0.0, 0.0, 1.0);
+    const int unlit = brightness({0.0f, 0.0f, 1.0f}, behind, down, 1.0);
+    for (const double scaleX : {1.0, -1.0}) {
+        EXPECT_GT(brightness({0.0f, 0.0f, 1.0f}, behind, forward, scaleX), unlit + 40) << "back face, scale " << scaleX;
+        EXPECT_GT(brightness({0.0f, 0.3f, 0.95f}, behind, forward, scaleX), unlit + 40) << "back face, smooth normal, scale " << scaleX;
+    }
+}
