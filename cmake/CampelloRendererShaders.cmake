@@ -125,10 +125,26 @@ function(campello_renderer_add_shader_program)
         get_filename_component(src "${ARG_METAL}" ABSOLUTE BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
         set(air "${out_dir}/${ARG_NAME}.air")
         set(lib "${out_dir}/${ARG_NAME}.metallib")
+        # The app's oldest system: without it, Xcode builds iOS shaders for its
+        # newest iOS, and older devices refuse them (the language follows it).
+        set(min_version "")
+        set(min_target "${CMAKE_OSX_DEPLOYMENT_TARGET}")
+        if(NOT min_target AND NOT sdk STREQUAL "macosx")
+            set(min_target 16.0)
+        endif()
+        if(min_target)
+            if(sdk STREQUAL "macosx")
+                set(min_version "-mmacosx-version-min=${min_target}")
+            elseif(sdk STREQUAL "iphonesimulator")
+                set(min_version "-mios-simulator-version-min=${min_target}")
+            elseif(sdk STREQUAL "iphoneos")
+                set(min_version "-mios-version-min=${min_target}")
+            endif()
+        endif()
         # -MMD: the compiler lists every header the shader includes (the
         # app's own too), so editing one rebuilds the program.
         add_custom_command(OUTPUT "${lib}"
-            COMMAND xcrun -sdk ${sdk} metal -c "${src}" -I "${inc}" -MMD -MF "${lib}.d" -MT "${lib}" -o "${air}"
+            COMMAND xcrun -sdk ${sdk} metal ${min_version} -c "${src}" -I "${inc}" -MMD -MF "${lib}.d" -MT "${lib}" -o "${air}"
             COMMAND xcrun -sdk ${sdk} metallib "${air}" -o "${lib}"
             DEPENDS "${src}" ${interface_headers}
             DEPFILE "${lib}.d"

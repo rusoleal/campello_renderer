@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.53.3] - 2026-12-26
+
+### Fixed
+- **Metal: meshes with a vertex layout of their own and a built-in material are drawn right.** Their draws returned before binding the morph buffers that `vertexMain` always reads, so its target count was garbage: vertices all over the screen, or GPU timeouts and restarts. Position-only and wide-line meshes, whose stages don't read them, weren't affected.
+- **iOS before 26 draws again.** `build_metal_shaders.sh` didn't say which systems the embedded shaders are for, so Xcode 26 built them for iOS 26 and Metal 4.0, which older devices refuse ("language version 4.0 which is not supported on this device"): no pipelines, an empty view. They are now always built with Metal 3.0 for iOS 16 and macOS 13 (macOS 15 before).
+- `campello_renderer_add_shader_program()` builds an app's Metal shaders for its `CMAKE_OSX_DEPLOYMENT_TARGET` (iOS 16 without one), for the same reason.
+- Tests: `OffscreenRenderTest.ACustomLayoutMeshMatchesTheStandardLayout`, `EmbeddedMetalShaders.TargetTheOldestSystemsSupported`.
+
 ## [0.53.2] - 2026-12-25
 
 ### Changed
