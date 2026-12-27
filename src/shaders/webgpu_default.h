@@ -652,9 +652,11 @@ fn worldMappingFrame(P: vec3f, N: vec3f, size: f32, zUp: bool) -> array<vec3f, 3
     return array<vec3f, 3>(vec3f(dot(P, T) / size, dot(P, B) / size, 0.0), T, B);
 }
 
+@id(1) override kHaze: u32 = 0u;  // 1: Renderer::setHaze() is on
+
 // Haze (Renderer::setHaze()): how much of what's at p it hides, 0 to 1. Its
 // density falls with height, summed along the way from the camera. Only called
-// when hazeColor.w > 0, the same for the whole draw: off, it costs a compare.
+// in the hazed pipelines (kHaze): without haze it costs nothing.
 fn hazeAmount(p: vec3f) -> f32 {
     let way = p - camera.cameraPos.xyz;
     let climb = max(dot(way, camera.hazeFalloff.xyz), -80.0);
@@ -752,7 +754,7 @@ fn fs_main(vIn: VertexOut, @builtin(front_facing) frontFacing: bool) -> @locatio
             }
             break;
         }
-        if (camera.hazeColor.w > 0.0) {
+        if (kHaze != 0u) {
             shadowed *= 1.0 - hazeAmount(v.worldPos);
         }
         return vec4f(0.0, 0.0, 0.0, baseColor.a * shadowed);
@@ -760,7 +762,7 @@ fn fs_main(vIn: VertexOut, @builtin(front_facing) frontFacing: bool) -> @locatio
 
     // Unlit (KHR_materials_unlit; also line meshes).
     if (mat.unlit > 0.5) {
-        if (camera.hazeColor.w > 0.0) {  // unlit colours are display colours
+        if (kHaze != 0u) {  // unlit colours are display colours
             let haze = linearToSRGBFast(toneMapKhronosPbrNeutral(camera.hazeColor.rgb * exp2(camera.viewParams.x)));
             baseColor = vec4f(mix(baseColor.rgb, haze, hazeAmount(v.worldPos)), baseColor.a);
         }
@@ -1000,7 +1002,7 @@ fn fs_main(vIn: VertexOut, @builtin(front_facing) frontFacing: bool) -> @locatio
     }
     var finalColor = (ambientColor + totalDiffuse + iblDiffuse * occlusion) * (1.0 - transmittance)
                    + totalSpecular + iblSpecular * occlusion + emissive + transmitted * transmittance;
-    if (camera.hazeColor.w > 0.0) {
+    if (kHaze != 0u) {
         finalColor = mix(finalColor, camera.hazeColor.rgb, hazeAmount(v.worldPos));
     }
     finalColor *= exp2(camera.viewParams.x);  // exposure

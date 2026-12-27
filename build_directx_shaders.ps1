@@ -54,6 +54,7 @@ Write-Host "Using dxc: $Dxc"
 $Entries = @(
     @{ Name = "default_vs";      Profile = "vs_6_0"; Entry = "vertexMain";           CArray = "kDefaultDirectXVertShader";             Source = "default.hlsl";  Header = "directx_default.h" },
     @{ Name = "default_ps";      Profile = "ps_6_0"; Entry = "pixelMain";             CArray = "kDefaultDirectXPixelShader";            Source = "default.hlsl";  Header = "directx_default.h" },
+    @{ Name = "default_haze_ps"; Profile = "ps_6_0"; Entry = "pixelMain";             CArray = "kDefaultDirectXHazePixelShader";        Source = "default.hlsl";  Header = "directx_default.h"; Defines = @("-D", "HAZE=1") },
     @{ Name = "fxaa_vs";         Profile = "vs_6_0"; Entry = "fxaaVertex";            CArray = "kDefaultDirectXFxaaVertShader";         Source = "default.hlsl";  Header = "directx_default.h" },
     @{ Name = "fxaa_ps";         Profile = "ps_6_0"; Entry = "fxaaPixel";             CArray = "kDefaultDirectXFxaaPixelShader";        Source = "default.hlsl";  Header = "directx_default.h" },
     @{ Name = "downsample_ps";   Profile = "ps_6_0"; Entry = "downsamplePixel";       CArray = "kDefaultDirectXDownsamplePixelShader";  Source = "default.hlsl";  Header = "directx_default.h" },
@@ -83,7 +84,8 @@ $Entries = @(
 foreach ($e in $Entries) {
     $outPath = Join-Path $ShaderDir "$($e.Name).dxil"
     $HlslPath = Join-Path $ShaderDir $e.Source
-    & $Dxc -T $e.Profile -E $e.Entry $HlslPath -Fo $outPath
+    $Defines = if ($e.Defines) { $e.Defines } else { @() }
+    & $Dxc -T $e.Profile -E $e.Entry @Defines $HlslPath -Fo $outPath
     if ($LASTEXITCODE -ne 0) {
         throw "dxc failed compiling entry point '$($e.Entry)' ($($e.Profile))"
     }

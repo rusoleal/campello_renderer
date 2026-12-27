@@ -858,6 +858,9 @@ inline float4 macroVariedSample(texture2d<float> tex, sampler s, float2 uv, floa
 // ---------------------------------------------------------------------------
 constant uint kMaterialFeaturesIn [[function_constant(0)]];
 constant uint kMaterialFeatures = is_function_constant_defined(kMaterialFeaturesIn) ? kMaterialFeaturesIn : 0xFFFFFFFFu;
+// Function constant 1: Renderer::setHaze() is on. Without haze it costs nothing.
+constant uint kHazeIn [[function_constant(1)]];
+constant bool kHaze = is_function_constant_defined(kHazeIn) ? kHazeIn != 0u : false;
 constant uint kFeatureSpecular     = 1u << 0;  // KHR_materials_specular
 constant uint kFeatureSheen        = 1u << 1;
 constant uint kFeatureClearcoat    = 1u << 2;
@@ -1057,13 +1060,13 @@ fragment float4 fragmentMain_textured(
             }
             break;
         }
-        if (campello::hasHaze(camera)) shadowed *= 1.0 - campello::hazeAmount(camera, inRaw.worldPos);
+        if (kHaze) shadowed *= 1.0 - campello::hazeAmount(camera, inRaw.worldPos);
         return float4(0.0, 0.0, 0.0, baseColor.a * shadowed);
     }
 
     // Unlit: return base color without lighting.
     if (mat.unlit > 0.5) {
-        if (campello::hasHaze(camera)) {  // unlit colours are display colours
+        if (kHaze) {  // unlit colours are display colours
             const float3 haze = linearToSRGBFast(toneMapKhronosPbrNeutral(camera.hazeColor.rgb * campello::exposureScale(camera)));
             baseColor.rgb = mix(baseColor.rgb, haze, campello::hazeAmount(camera, inRaw.worldPos));
         }
@@ -1604,7 +1607,7 @@ fragment float4 fragmentMain_textured(
                          + emissive + transmitted * transmittance) * ccAmbientAtten
                         + totalClearcoat + iblClearcoat;
 
-    finalColor = campello::applyHaze(camera, finalColor, inRaw.worldPos);
+    if (kHaze) finalColor = campello::applyHaze(camera, finalColor, inRaw.worldPos);
     finalColor *= campello::exposureScale(camera);  // exposure
     finalColor = toneMapKhronosPbrNeutral(finalColor);
     finalColor = linearToSRGBFast(finalColor);

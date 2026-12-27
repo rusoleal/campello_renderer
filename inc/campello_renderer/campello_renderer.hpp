@@ -503,6 +503,9 @@ namespace systems::leal::campello_renderer {
             std::string name;
             std::vector<MeshVertexStage> vertexStages;
             std::shared_ptr<systems::leal::campello_gpu::ShaderModule> fragmentModule;
+            // DirectX: the PBR fragment with haze (setHaze()), a module of its
+            // own; the other backends take it as constant 1 (kHaze).
+            std::shared_ptr<systems::leal::campello_gpu::ShaderModule> hazeFragmentModule;
             // Fragment entry point per MeshProgram variant; empty = no
             // separate shader for that variant (the textured one is used).
             std::array<std::string, 3> fragmentEntries;
@@ -574,6 +577,7 @@ namespace systems::leal::campello_renderer {
             bool wideLines = false, skinned = false;
             uint32_t features = 0;
             bool instanced = false;
+            bool haze = false;
         } lastMeshPipeline;
         // Slot map of the pipeline renderPrimitive() bound; nullptr = identity.
         const std::array<int8_t, kLogicalSlotCount>* activeMeshSlots = nullptr;
@@ -2014,7 +2018,9 @@ namespace systems::leal::campello_renderer {
         float getExposure() const { return exposureEv; }
 
         /// Haze: distant surfaces fade towards its colour (struct Haze). Off by
-        /// default (density 0), where it costs a compare per pixel. It covers
+        /// default (density 0), where it costs nothing: with haze the materials
+        /// are drawn by pipelines of their own, created at the first frame that
+        /// needs them (keep a tiny density rather than 0 to switch often). It covers
         /// what the built-in materials draw, unlit ones too, on every backend;
         /// not the sky, so take its colour from the sky at the horizon, and not
         /// section caps or wide lines. App shader programs on Metal have

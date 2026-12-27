@@ -86,10 +86,10 @@ async function main() {
   const positionBuffers = [attr('float32x3', 0, 12)];
 
   const format = 'rgba8unorm';
-  const makePipeline = (entryPoint, buffers, topology, cullMode, blend) => device.createRenderPipeline({
+  const makePipeline = (entryPoint, buffers, topology, cullMode, blend, constants) => device.createRenderPipeline({
     layout: pipelineLayout,
     vertex: { module, entryPoint, buffers },
-    fragment: { module, entryPoint: 'fs_main', targets: [{ format, blend: blend ? {
+    fragment: { module, entryPoint: 'fs_main', constants, targets: [{ format, blend: blend ? {
       color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha', operation: 'add' },
       alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' } } : undefined }] },
     primitive: { topology, cullMode, frontFace: 'ccw' },
@@ -102,6 +102,7 @@ async function main() {
     lean: ['vs_lean', positionBuffers, 'triangle-list', 'back', false],
     leanDoubleSided: ['vs_lean', positionBuffers, 'triangle-list', 'none', false],
     line: ['vs_line', positionBuffers, 'line-list', 'none', false],
+    leanHaze: ['vs_lean', positionBuffers, 'triangle-list', 'back', false, { 1: 1 }],  // kHaze
   })) {
     const { value, error } = await scoped(device, () => makePipeline(...args));
     if (error) fail(`pipeline ${name}`, error.message); else { pass(`pipeline ${name}`); pipelines[name] = value; }
@@ -141,12 +142,13 @@ async function main() {
 
   const proj = perspective(60 * Math.PI / 180, 1, 0.1, 100);
   const view = lookAtFromZ(3);
-  const camera = ({ planes = [], caps = 0, capColor = [1, 0, 0, 1] } = {}) => {
+  const camera = ({ planes = [], caps = 0, capColor = [1, 0, 0, 1], haze } = {}) => {
     const buf = new ArrayBuffer(496);  // + shadow block (off), view params (exposure 0), near cascade (off), haze (off)
     const f = new Float32Array(buf), u = new Uint32Array(buf);
     f.set([0, 0, 3, 1], 0); f.set(view, 4); f.set(proj, 20); f.set([size, size], 36);
     u[40] = planes.length; u[41] = caps; f.set(capColor, 44);
     planes.forEach((p, i) => f.set(p, 48 + i * 4));
+    if (haze) f.set(haze, 116);
     return uniformBuffer(new Uint8Array(buf));
   };
   const lightsBuffer = (() => {
@@ -218,6 +220,14 @@ async function main() {
   let greenCount = 0;
   for (let x = 25; x <= 39; x++) { const c = at(x, 31), d = at(x, 32); if ((c[1] > 200 && c[0] < 60) || (d[1] > 200 && d[0] < 60)) greenCount++; }
   greenCount === 15 ? pass('line drawn over its face') : fail('line over face', `${greenCount}/15 green pixels`);
+
+  // Haze: thick blue haze hides a grey quad in the hazed pipeline only, lit or unlit.
+  const greyUnlit = material({ color: [0.8, 0.8, 0.8, 1], unlit: 1 });
+  const hazed = async (pipeline, m) => (await render([{ pipeline, material: m, positions: quadPositions, indices: quadFront, count: 6 }],
+    camera({ haze: [0, 0, 0.5, 10, 0, 0, 0, 0] })))(32, 32);
+  const hazeOn = [await hazed(pipelines.leanHaze, grey), await hazed(pipelines.leanHaze, greyUnlit)], hazeOff = await hazed(pipelines.lean, greyUnlit);
+  hazeOn.every((c) => c[2] > 100 && c[0] < 10) && hazeOff[0] === hazeOff[2] ? pass('haze only in the hazed pipeline')
+    : fail('haze', `on ${hazeOn.join(' / ')} off ${hazeOff}`);
 
   // Clip plane keeping x >= 0.
   at = await render([{ pipeline: pipelines.lean, material: grey, positions: quadPositions, indices: quadFront, count: 6 }], camera({ planes: [[1, 0, 0, 0]] }));

@@ -3614,16 +3614,17 @@ const Renderer::MeshPipelineEntry* Renderer::meshPipeline(
     // by state): the last request's answer, without the stage search.
     const uint64_t layoutHash = layout.hash();
     const auto& last = lastMeshPipeline;
+    bool haze = haze_.density > 0.0f;
     if (last.entry && last.program == programHandle && last.variant == variant && last.layoutHash == layoutHash &&
         last.doubleSided == doubleSided && last.blend == blend && last.colorFormat == colorFormat &&
         last.topology == topology && last.wideLines == wideLines && last.skinned == skinned && last.features == features &&
-        last.instanced == instanced) {
+        last.instanced == instanced && last.haze == haze) {
         return last.entry;
     }
     // Remembered as requested (below they're normalized), so the next
     // identical request matches.
     const LastMeshPipeline request = {nullptr, programHandle, variant,  layoutHash, doubleSided, blend,
-                                      colorFormat, topology,  wideLines, skinned,   features, instanced};
+                                      colorFormat, topology,  wideLines, skinned,   features, instanced, haze};
     const auto remember = [&](const MeshPipelineEntry* entry) {
         if (entry) {
             lastMeshPipeline = request;
@@ -3655,6 +3656,8 @@ const Renderer::MeshPipelineEntry* Renderer::meshPipeline(
         !materialSpecialization) {
         features = kAllMaterialFeatures;
     }
+    // The same fragment has the haze.
+    if (programHandle != kPbrProgram || variant != MeshProgram::textured || wideLines) haze = false;
     if (!meshRecipe.supportsBlend || !program.supportsBlend) blend = false;
     if (colorFormat == GPU::PixelFormat::invalid) colorFormat = meshRecipe.colorTarget.format;
     const bool lines = topology != GPU::PrimitiveTopology::triangleList &&
@@ -3695,6 +3698,7 @@ const Renderer::MeshPipelineEntry* Renderer::meshPipeline(
     mix(wideLines ? 1u : 0u);
     mix(features);
     mix(instanced ? 1u : 0u);
+    mix(haze ? 1u : 0u);
     if (auto it = meshPipelineCache.find(key); it != meshPipelineCache.end()) {
         return remember(it->second.pipeline ? &it->second : nullptr);
     }
@@ -3800,6 +3804,13 @@ const Renderer::MeshPipelineEntry* Renderer::meshPipeline(
     frag.entryPoint = wideLines ? program.wideLineFragment : program.fragmentEntries[(size_t)variant];
     if (features != kAllMaterialFeatures) {
         frag.constants = {{0, GPU::ShaderConstantType::uint32, (double)features}};
+    }
+    if (haze) {
+        if (program.hazeFragmentModule) {
+            frag.module = program.hazeFragmentModule;
+        } else {
+            frag.constants.push_back({1, GPU::ShaderConstantType::uint32, 1.0});  // kHaze
+        }
     }
     if (gbuffer) {
         // GBufferTargets: normal + roughness, base colour + metallic, motion.
@@ -6514,6 +6525,8 @@ void Renderer::createDefaultPipelines(systems::leal::campello_gpu::PixelFormat c
             }
         }
         programs[kPbrProgram].fragmentModule = pixelModule;
+        programs[kPbrProgram].hazeFragmentModule =
+            device->createShaderModule(kDefaultDirectXHazePixelShader, kDefaultDirectXHazePixelShaderSize);
         programs[kPbrProgram].fragmentEntries = {"", "pixelMain", ""};
         meshRecipe.supportsBlend = false;
         // The G-buffer (renderGBuffer()): gbufferVertex (vertexMain's reads

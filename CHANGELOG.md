@@ -3,7 +3,7 @@
 ## [Unreleased]
 
 ### Added
-- **Haze.** `Renderer::setHaze()`: distant surfaces fade towards a colour, optionally thinner with height (`Haze::scaleHeight`) and only past a distance (`startDistance`). Off by default: pictures are the same as before, and the shaders skip it with one compare on a value that is the same for the whole frame. It covers everything the built-in material draws (lit, unlit, see-through, shadow catchers), not the sky. All backends; no textures or passes. The embedded Metal shaders have to be rebuilt on a Mac (`build_metal_shaders.sh`).
+- **Haze.** `Renderer::setHaze()`: distant surfaces fade towards a colour, optionally thinner with height (`Haze::scaleHeight`) and only past a distance (`startDistance`). Off by default: pictures are the same as before, and the shaders have no haze code. With haze, materials are drawn by pipelines of their own, created at the first frame that needs them. It covers everything the built-in material draws (lit, unlit, see-through, shadow catchers), not the sky. All backends; no textures or passes. The embedded Metal shaders have to be rebuilt on a Mac (`build_metal_shaders.sh`).
 - Metal app shader programs: `campello::hasHaze()`, `hazeAmount()`, `applyHaze()`; `CameraUniforms` ends with `hazeColor` and `hazeFalloff`.
 - Tests: `OffscreenRenderTest.Haze*`.
 

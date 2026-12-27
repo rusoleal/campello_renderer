@@ -715,14 +715,16 @@ void worldMappingFrame(float3 P, float3 N, float size, bool zUp, out float2 uv, 
 }
 
 // Haze (Renderer::setHaze()): how much of what's at p it hides, 0 to 1. Its
-// density falls with height, summed along the way from the camera. Only called
-// when hazeColor.w > 0, the same for the whole draw: off, it costs a compare.
+// density falls with height, summed along the way from the camera. Only in
+// the hazed pixelMain (compiled with HAZE=1): without haze it costs nothing.
+#if HAZE
 float hazeAmount(float3 p) {
     float3 way = p - cameraPos.xyz;
     float climb = max(dot(way, hazeFalloff.xyz), -80.0);
     float thinning = abs(climb) < 1e-3 ? 1.0 - 0.5 * climb : (1.0 - exp(-climb)) / climb;
     return 1.0 - exp(-hazeColor.w * max(length(way) - hazeFalloff.w, 0.0) * thinning);
 }
+#endif
 
 float4 pixelMain(PixelIn input, bool isFrontFace : SV_IsFrontFace) : SV_Target {
     // Position-only meshes (leanVertex) have a zero normal: the flat face
@@ -940,16 +942,18 @@ float4 pixelMain(PixelIn input, bool isFrontFace : SV_IsFrontFace) : SV_Target {
             }
             break;
         }
-        [branch] if (hazeColor.w > 0.0) shadowed *= 1.0 - hazeAmount(input.worldPos);
+#if HAZE
+        shadowed *= 1.0 - hazeAmount(input.worldPos);
+#endif
         return float4(0.0, 0.0, 0.0, baseColor.a * shadowed);
     }
 
     // Unlit: return base color without lighting.
     if (unlit > 0.5) {
-        [branch] if (hazeColor.w > 0.0) {  // unlit colours are display colours
-            float3 haze = linearToSRGBFast(toneMapKhronosPbrNeutral(hazeColor.rgb * exp2(viewParams.x)));
-            baseColor.rgb = lerp(baseColor.rgb, haze, hazeAmount(input.worldPos));
-        }
+#if HAZE  // unlit colours are display colours
+        float3 haze = linearToSRGBFast(toneMapKhronosPbrNeutral(hazeColor.rgb * exp2(viewParams.x)));
+        baseColor.rgb = lerp(baseColor.rgb, haze, hazeAmount(input.worldPos));
+#endif
         return baseColor;
     }
 
@@ -1267,9 +1271,9 @@ float4 pixelMain(PixelIn input, bool isFrontFace : SV_IsFrontFace) : SV_Target {
                        + emissive + transmitted * transmittance) * ccAmbientAtten
                       + totalClearcoat + iblClearcoat;
 
-    [branch] if (hazeColor.w > 0.0) {
-        finalColor = lerp(finalColor, hazeColor.rgb, hazeAmount(input.worldPos));
-    }
+#if HAZE
+    finalColor = lerp(finalColor, hazeColor.rgb, hazeAmount(input.worldPos));
+#endif
     finalColor *= exp2(viewParams.x);  // exposure (Renderer::setExposure())
     finalColor = toneMapKhronosPbrNeutral(finalColor);
     finalColor = linearToSRGBFast(finalColor);

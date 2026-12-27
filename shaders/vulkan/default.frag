@@ -113,6 +113,7 @@ layout(std140, set = 0, binding = 24) uniform MaterialUniforms {
 // read through these macros, not copied: a copy of the block into a local
 // struct went to scratch memory on an Adreno 642L, 7x slower.)
 layout(constant_id = 0) const uint kMaterialFeatures = 0xFFFFFFFFu;
+layout(constant_id = 1) const uint kHaze = 0u;  // 1: Renderer::setHaze() is on
 const uint kFeatureSpecular     = 1u << 0;
 const uint kFeatureSheen        = 1u << 1;
 const uint kFeatureClearcoat    = 1u << 2;
@@ -552,7 +553,7 @@ void worldMappingFrame(vec3 P, vec3 N, float size, bool zUp, out vec2 uv, out ve
 
 // Haze (Renderer::setHaze()): how much of what's at p it hides, 0 to 1. Its
 // density falls with height, summed along the way from the camera. Only called
-// when hazeColor.w > 0, the same for the whole draw: off, it costs a compare.
+// in the hazed pipelines (kHaze): without haze it costs nothing.
 float hazeAmount(vec3 p) {
     vec3 way = p - camera.cameraPos.xyz;
     float climb = max(dot(way, camera.hazeFalloff.xyz), -80.0);
@@ -638,14 +639,14 @@ void main() {
             }
             break;
         }
-        if (camera.hazeColor.w > 0.0) shadowed *= 1.0 - hazeAmount(worldPos);
+        if (kHaze != 0u) shadowed *= 1.0 - hazeAmount(worldPos);
         outColor = vec4(0.0, 0.0, 0.0, baseColor.a * shadowed);
         return;
     }
 
     // Unlit: return base color without lighting.
     if (MAT_unlit > 0.5) {
-        if (camera.hazeColor.w > 0.0) {  // unlit colours are display colours
+        if (kHaze != 0u) {  // unlit colours are display colours
             vec3 haze = linearToSRGBFast(toneMapKhronosPbrNeutral(camera.hazeColor.rgb * exp2(camera.viewParams.x)));
             baseColor.rgb = mix(baseColor.rgb, haze, hazeAmount(worldPos));
         }
@@ -1020,7 +1021,7 @@ void main() {
                        + emissive + transmitted * transmittance) * ccAmbientAtten
                       + totalClearcoat + iblClearcoat;
 
-    if (camera.hazeColor.w > 0.0) {
+    if (kHaze != 0u) {
         finalColor = mix(finalColor, camera.hazeColor.rgb, hazeAmount(worldPos));
     }
     finalColor *= exp2(camera.viewParams.x);  // exposure
