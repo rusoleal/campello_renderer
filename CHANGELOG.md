@@ -1,14 +1,14 @@
 # Changelog
 
-## [Unreleased]
+## [0.54.0] - 2026-12-27
 
 ### Added
-- **Haze.** `Renderer::setHaze()`: distant surfaces fade towards a colour, optionally thinner with height (`Haze::scaleHeight`) and only past a distance (`startDistance`). Off by default: pictures are the same as before, and the shaders have no haze code. With haze, materials are drawn by pipelines of their own, created at the first frame that needs them. It covers everything the built-in material draws (lit, unlit, see-through, shadow catchers), not the sky. All backends; no textures or passes. The embedded Metal shaders have to be rebuilt on a Mac (`build_metal_shaders.sh`).
+- **Haze.** `Renderer::setHaze()`: distant surfaces fade towards a colour, optionally thinner with height (`Haze::scaleHeight`) and only past a distance (`startDistance`). Off by default: pictures are the same as before, and the shaders have no haze code. With haze, materials are drawn by pipelines of their own, created at the first frame that needs them. It covers everything the built-in material draws (lit, unlit, see-through, shadow catchers), not the sky. All backends; no textures or passes.
 - Metal app shader programs: `campello::hasHaze()`, `hazeAmount()`, `applyHaze()`; `CameraUniforms` ends with `hazeColor` and `hazeFalloff`.
 - Tests: `OffscreenRenderTest.Haze*`.
 
 ### Fixed
-- **No dark lines along silhouettes.** The built-in material turned a normal round whenever it leaned away from the camera, to light the back of two-sided surfaces. Near a silhouette the smooth normal of a face that looks at the camera leans away too, so an upward normal became a downward one: a dark line along the crest of a hill, seen from the side. The face's own direction decides now. Back faces, mirrored ones too, are lit as before. All backends; the embedded Metal shaders have to be rebuilt on a Mac (`build_metal_shaders.sh`).
+- **No dark lines along silhouettes.** The built-in material turned a normal round whenever it leaned away from the camera, to light the back of two-sided surfaces. Near a silhouette the smooth normal of a face that looks at the camera leans away too, so an upward normal became a downward one: a dark line along the crest of a hill, seen from the side. The face's own direction decides now. Back faces, mirrored ones too, are lit as before. All backends.
 - Test: `OffscreenRenderTest.NormalsPastTheSilhouetteKeepTheirLight`.
 
 ## [0.53.4] - 2026-12-26
