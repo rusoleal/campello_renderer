@@ -1057,11 +1057,16 @@ fragment float4 fragmentMain_textured(
             }
             break;
         }
+        if (campello::hasHaze(camera)) shadowed *= 1.0 - campello::hazeAmount(camera, inRaw.worldPos);
         return float4(0.0, 0.0, 0.0, baseColor.a * shadowed);
     }
 
     // Unlit: return base color without lighting.
     if (mat.unlit > 0.5) {
+        if (campello::hasHaze(camera)) {  // unlit colours are display colours
+            const float3 haze = linearToSRGBFast(toneMapKhronosPbrNeutral(camera.hazeColor.rgb * campello::exposureScale(camera)));
+            baseColor.rgb = mix(baseColor.rgb, haze, campello::hazeAmount(camera, inRaw.worldPos));
+        }
         return baseColor;
     }
 
@@ -1599,6 +1604,7 @@ fragment float4 fragmentMain_textured(
                          + emissive + transmitted * transmittance) * ccAmbientAtten
                         + totalClearcoat + iblClearcoat;
 
+    finalColor = campello::applyHaze(camera, finalColor, inRaw.worldPos);
     finalColor *= campello::exposureScale(camera);  // exposure
     finalColor = toneMapKhronosPbrNeutral(finalColor);
     finalColor = linearToSRGBFast(finalColor);

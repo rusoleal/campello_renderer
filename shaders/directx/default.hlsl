@@ -200,7 +200,7 @@ cbuffer LightsUniform : register(b0, space1) {
     Light lights[8];
 };
 
-// Byte-exact mirror of default.frag's CameraUniforms (kCameraUniformSize, 464
+// Byte-exact mirror of default.frag's CameraUniforms (kCameraUniformSize, 496
 // bytes); HLSL cbuffer packing matches std140 for these members.
 cbuffer CameraUniforms : register(b1, space1) {
     float4   cameraPos;    // xyz used, w unused
@@ -218,6 +218,8 @@ cbuffer CameraUniforms : register(b1, space1) {
     float4   viewParams;     // x = exposure in EV (colour x 2^EV before tone mapping)
     float4x4 shadowNearViewProj;  // the near cascade (sun shadows)
     float4   shadowNearParams;    // x = near cascade on
+    float4   hazeColor;           // rgb linear, w = density at the camera's height (0: no haze)
+    float4   hazeFalloff;         // xyz = up / scale height, w = where it starts
 };
 
 // --- Per-material textures/samplers -----------------------------------------------------
@@ -712,6 +714,16 @@ void worldMappingFrame(float3 P, float3 N, float size, bool zUp, out float2 uv, 
     uv = float2(dot(P, T), dot(P, B)) / size;
 }
 
+// Haze (Renderer::setHaze()): how much of what's at p it hides, 0 to 1. Its
+// density falls with height, summed along the way from the camera. Only called
+// when hazeColor.w > 0, the same for the whole draw: off, it costs a compare.
+float hazeAmount(float3 p) {
+    float3 way = p - cameraPos.xyz;
+    float climb = max(dot(way, hazeFalloff.xyz), -80.0);
+    float thinning = abs(climb) < 1e-3 ? 1.0 - 0.5 * climb : (1.0 - exp(-climb)) / climb;
+    return 1.0 - exp(-hazeColor.w * max(length(way) - hazeFalloff.w, 0.0) * thinning);
+}
+
 float4 pixelMain(PixelIn input, bool isFrontFace : SV_IsFrontFace) : SV_Target {
     // Position-only meshes (leanVertex) have a zero normal: the flat face
     // normal from screen-space derivatives of the world position, turned
@@ -928,11 +940,16 @@ float4 pixelMain(PixelIn input, bool isFrontFace : SV_IsFrontFace) : SV_Target {
             }
             break;
         }
+        [branch] if (hazeColor.w > 0.0) shadowed *= 1.0 - hazeAmount(input.worldPos);
         return float4(0.0, 0.0, 0.0, baseColor.a * shadowed);
     }
 
     // Unlit: return base color without lighting.
     if (unlit > 0.5) {
+        [branch] if (hazeColor.w > 0.0) {  // unlit colours are display colours
+            float3 haze = linearToSRGBFast(toneMapKhronosPbrNeutral(hazeColor.rgb * exp2(viewParams.x)));
+            baseColor.rgb = lerp(baseColor.rgb, haze, hazeAmount(input.worldPos));
+        }
         return baseColor;
     }
 
@@ -1250,6 +1267,9 @@ float4 pixelMain(PixelIn input, bool isFrontFace : SV_IsFrontFace) : SV_Target {
                        + emissive + transmitted * transmittance) * ccAmbientAtten
                       + totalClearcoat + iblClearcoat;
 
+    [branch] if (hazeColor.w > 0.0) {
+        finalColor = lerp(finalColor, hazeColor.rgb, hazeAmount(input.worldPos));
+    }
     finalColor *= exp2(viewParams.x);  // exposure (Renderer::setExposure())
     finalColor = toneMapKhronosPbrNeutral(finalColor);
     finalColor = linearToSRGBFast(finalColor);

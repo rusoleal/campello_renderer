@@ -179,6 +179,8 @@ layout(std140, set = 1, binding = 1) uniform CameraUniforms {
     vec4  viewParams;     // x = exposure in EV (colour x 2^EV before tone mapping)
     mat4  shadowNearViewProj;  // the near cascade (sun shadows)
     vec4  shadowNearParams;    // x = near cascade on
+    vec4  hazeColor;           // rgb linear, w = density at the camera's height (0: no haze)
+    vec4  hazeFalloff;         // xyz = up / scale height, w = where it starts
 } camera;
 
 layout(set = 1, binding = 2) uniform textureCube environmentMap;
@@ -548,6 +550,16 @@ void worldMappingFrame(vec3 P, vec3 N, float size, bool zUp, out vec2 uv, out ve
     uv = vec2(dot(P, T), dot(P, B)) / size;
 }
 
+// Haze (Renderer::setHaze()): how much of what's at p it hides, 0 to 1. Its
+// density falls with height, summed along the way from the camera. Only called
+// when hazeColor.w > 0, the same for the whole draw: off, it costs a compare.
+float hazeAmount(vec3 p) {
+    vec3 way = p - camera.cameraPos.xyz;
+    float climb = max(dot(way, camera.hazeFalloff.xyz), -80.0);
+    float thinning = abs(climb) < 1e-3 ? 1.0 - 0.5 * climb : (1.0 - exp(-climb)) / climb;
+    return 1.0 - exp(-camera.hazeColor.w * max(length(way) - camera.hazeFalloff.w, 0.0) * thinning);
+}
+
 void main() {
     vec2 texcoord0In = fragTexcoord0;  // world mapping replaces it
     // Derivatives are taken unconditionally (uniform control flow).
@@ -626,12 +638,17 @@ void main() {
             }
             break;
         }
+        if (camera.hazeColor.w > 0.0) shadowed *= 1.0 - hazeAmount(worldPos);
         outColor = vec4(0.0, 0.0, 0.0, baseColor.a * shadowed);
         return;
     }
 
     // Unlit: return base color without lighting.
     if (MAT_unlit > 0.5) {
+        if (camera.hazeColor.w > 0.0) {  // unlit colours are display colours
+            vec3 haze = linearToSRGBFast(toneMapKhronosPbrNeutral(camera.hazeColor.rgb * exp2(camera.viewParams.x)));
+            baseColor.rgb = mix(baseColor.rgb, haze, hazeAmount(worldPos));
+        }
         outColor = baseColor;
         return;
     }
@@ -1003,6 +1020,9 @@ void main() {
                        + emissive + transmitted * transmittance) * ccAmbientAtten
                       + totalClearcoat + iblClearcoat;
 
+    if (camera.hazeColor.w > 0.0) {
+        finalColor = mix(finalColor, camera.hazeColor.rgb, hazeAmount(worldPos));
+    }
     finalColor *= exp2(camera.viewParams.x);  // exposure
     finalColor = toneMapKhronosPbrNeutral(finalColor);
     finalColor = linearToSRGBFast(finalColor);

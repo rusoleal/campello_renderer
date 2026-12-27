@@ -2660,6 +2660,7 @@ void Renderer::setScene(uint32_t index) {
             defaultCam[2] = 3.f;
             frameResources[f].cameraPositionBuffer->upload(0, 160, defaultCam);
             uploadClipUniforms(frameResources[f].cameraPositionBuffer);
+            uploadHazeUniforms(frameResources[f].cameraPositionBuffer);
         }
         if (!frameResources[f].fence) {
             frameResources[f].fence = device->createFence();
@@ -4669,6 +4670,26 @@ void Renderer::uploadClipUniforms(const std::shared_ptr<systems::leal::campello_
     }
     static_assert(sizeof(block) == kCameraClipEnd - 160, "clip block size");
     buffer->upload(160, sizeof(block), &block);
+}
+
+void Renderer::uploadHazeUniforms(const std::shared_ptr<systems::leal::campello_gpu::Buffer>& buffer) const {
+    // CameraUniforms::hazeColor and hazeFalloff. The density at the camera's
+    // height and up / scale height are worked out here, once per frame.
+    if (!buffer) return;
+    float block[8] = {0};
+    const int up = environmentUpAxis == UpAxis::z ? 2 : 1;
+    if (haze_.density > 0.0f) {
+        for (int c = 0; c < 3; ++c) block[c] = haze_.color[(size_t)c];
+        block[3] = haze_.density;
+        if (haze_.scaleHeight > 0.0f) {
+            const float height = ((float)cameraWorldPos[up] - haze_.baseHeight) / haze_.scaleHeight;
+            block[3] *= std::exp(-std::clamp(height, -80.0f, 80.0f));
+            block[4 + up] = 1.0f / haze_.scaleHeight;
+        }
+        block[7] = std::max(haze_.startDistance, 0.0f);
+    }
+    static_assert(sizeof(block) == kCameraUniformSize - kCameraHazeOffset, "haze block size");
+    buffer->upload(kCameraHazeOffset, sizeof(block), block);
 }
 
 bool Renderer::setProgramParameters(ProgramHandle program, const void* data, size_t size) {
@@ -7749,6 +7770,7 @@ void Renderer::renderToTarget(
 
             cameraPositionBuffer->upload(0, 160, camData);
             uploadClipUniforms(cameraPositionBuffer);
+            uploadHazeUniforms(cameraPositionBuffer);
         }
     }
 
@@ -11680,6 +11702,7 @@ void Renderer::render(const RenderScene& scene,
         camData[38] = (ssaaScale > 1.0f && pipelineDownsample && downsampleBindGroupLayout) ? ssaaScale : 1.0f;
         cameraPositionBuffer->upload(0, 160, camData);
             uploadClipUniforms(cameraPositionBuffer);
+            uploadHazeUniforms(cameraPositionBuffer);
     }
 
     // Update per-frame bind group (lights + camera + placeholder texture).

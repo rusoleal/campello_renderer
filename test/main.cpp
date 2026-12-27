@@ -10551,3 +10551,139 @@ TEST_F(OffscreenRenderTest, NormalsPastTheSilhouetteKeepTheirLight) {
         EXPECT_GT(brightness({0.0f, 0.3f, 0.95f}, behind, forward, scaleX), unlit + 40) << "back face, smooth normal, scale " << scaleX;
     }
 }
+
+// ---------------------------------------------------------------------------
+// Haze (Renderer::setHaze()): off by default, and then it changes nothing.
+// ---------------------------------------------------------------------------
+namespace {
+// The middle pixel of a square facing the camera at (0, 0, 0), `away` along -z and `up` above it.
+struct HazeView {
+    std::shared_ptr<systems::leal::campello_gpu::Device> device;
+    Renderer* renderer;
+    std::shared_ptr<GLTF> materials;
+
+    std::array<int, 3> pixel(bool unlit, double away, double up,
+                             const std::function<std::shared_ptr<systems::leal::campello_gpu::Texture>()>& makeTarget,
+                             const std::function<std::vector<uint8_t>(const std::shared_ptr<systems::leal::campello_gpu::Texture>&)>& read) {
+        namespace GPU = systems::leal::campello_gpu;
+        namespace VM = systems::leal::vector_math;
+        const float s = float(away) * 2.0f, z = -float(away), y = float(up);
+        std::vector<float> positions = {-s, y - s, z, s, y - s, z, s, y + s, z, -s, y + s, z};
+        std::vector<float> normals = {0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1};
+        std::vector<uint32_t> indices = {0, 1, 2, 0, 2, 3};
+        GpuMesh quad;
+        quad.vertexBuffers[Renderer::VERTEX_SLOT_POSITION] = device->createBuffer(positions.size() * 4, GPU::BufferUsage::vertex, positions.data());
+        quad.vertexBuffers[Renderer::VERTEX_SLOT_NORMAL] = device->createBuffer(normals.size() * 4, GPU::BufferUsage::vertex, normals.data());
+        quad.indexBuffer = device->createBuffer(indices.size() * 4, GPU::BufferUsage::index, indices.data());
+        quad.indexCount = 6;
+        quad.indexFormat = GPU::IndexFormat::uint32;
+        quad.vertexCount = 4;
+        quad.layout = nullptr;
+        quad.setBoundsFromPositions(positions.data(), 4);
+        RenderScene scene;
+        const VM::Vector3<double> eye(0.0, 0.0, 0.0);
+        scene.camera.position = eye;
+        scene.camera.view = VM::Matrix4<double>::lookAt(eye, VM::Vector3<double>(0.0, up, -away), VM::Vector3<double>(0.0, 1.0, 0.0));
+        scene.camera.projection = VM::Matrix4<double>::perspective(40.0 * 3.14159265358979323846 / 180.0, 1.0, 0.1, 10000.0);
+        LightData sun;
+        sun.direction = VM::Vector3<double>(0.0, 0.0, -1.0);
+        sun.color = VM::Vector3<double>(1.0, 1.0, 1.0);
+        sun.intensity = 2.0f;
+        scene.lights.push_back(sun);
+        DrawCall draw;
+        draw.mesh = &quad;
+        draw.material = renderer->uploadMaterial((*materials->materials)[unlit ? 1 : 0], *materials);
+        draw.worldTransform = VM::Matrix4<double>::identity();
+        scene.opaque.push_back(draw);
+        auto tex = makeTarget();
+        renderer->render(scene, tex->createView(GPU::PixelFormat::rgba8unorm, 1));
+        const auto pixels = read(tex);
+        const size_t at = (32 * 64 + 32) * 4;
+        return {pixels[at], pixels[at + 1], pixels[at + 2]};
+    }
+};
+}  // namespace
+
+TEST_F(OffscreenRenderTest, HazeHidesWhatIsFarAndIsOffByDefault) {
+    if (!device) GTEST_SKIP() << "No GPU device available";
+    namespace GPU = systems::leal::campello_gpu;
+    auto asset = GLTF::loadGLTF(kGltfTriangleWithData, kNoOpLoader);
+    ASSERT_NE(asset, nullptr);
+    renderer->setAsset(asset);
+    renderer->resize(64, 64);
+    renderer->createDefaultPipelines(GPU::PixelFormat::rgba8unorm);
+    renderer->setClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    renderer->setSkyboxEnabled(false);
+    renderer->setIBLEnabled(false);
+    HazeView at{device, renderer.get(), GLTF::loadGLTF(R"({"asset": {"version": "2.0"}, "extensionsUsed": ["KHR_materials_unlit"], "materials": [
+        {"pbrMetallicRoughness": {"baseColorFactor": [0.6, 0.1, 0.1, 1], "metallicFactor": 0, "roughnessFactor": 1}},
+        {"pbrMetallicRoughness": {"baseColorFactor": [0.8, 0.2, 0.2, 1]}, "extensions": {"KHR_materials_unlit": {}}}]})", kNoOpLoader)};
+    ASSERT_NE(at.materials, nullptr);
+    auto pixel = [&](bool unlit, double away, double up = 0.0) {
+        return at.pixel(unlit, away, up, [&] { return makeOffscreenTexture(64, 64); }, [&](const auto& t) { return readBackPixels(t); });
+    };
+    EXPECT_EQ(renderer->getHaze().density, 0.0f);
+
+    for (const bool unlit : {false, true}) {
+        SCOPED_TRACE(unlit ? "unlit" : "lit");
+        renderer->setHaze({});
+        const auto clear = pixel(unlit, 100.0);
+        EXPECT_GT(clear[0], clear[2] + 60) << "a red surface";
+        EXPECT_EQ(pixel(unlit, 1000.0), clear) << "no haze: the same at any distance";
+
+        Haze haze;
+        haze.color = {0.1f, 0.1f, 0.6f};
+        haze.density = 0.01f;
+        renderer->setHaze(haze);
+        const auto near_ = pixel(unlit, 1.0), middle = pixel(unlit, 70.0), far_ = pixel(unlit, 2000.0);
+        for (int c = 0; c < 3; ++c) EXPECT_NEAR(near_[c], clear[c], 6) << "nearly clear at 1 unit, channel " << c;
+        EXPECT_GT(far_[2], far_[0] + 60) << "only haze at 2000 units";
+        EXPECT_GT(middle[2], clear[2] + 20);
+        EXPECT_LT(middle[2], far_[2] - 20);
+        if (unlit) {  // blended as display colours: exp(-0.7) of the surface is left
+            for (int c = 0; c < 3; ++c) EXPECT_NEAR(middle[c], clear[c] * 0.4966 + far_[c] * 0.5034, 3) << "channel " << c;
+        }
+
+        haze.startDistance = 80.0f;
+        renderer->setHaze(haze);
+        EXPECT_EQ(pixel(unlit, 70.0), clear) << "nothing before the start";
+        const auto later = pixel(unlit, 150.0);
+        for (int c = 0; c < 3; ++c) EXPECT_NEAR(later[c], middle[c], 3) << "70 units past the start, channel " << c;
+    }
+}
+
+TEST_F(OffscreenRenderTest, HazeIsThinnerHigherUp) {
+    if (!device) GTEST_SKIP() << "No GPU device available";
+    namespace GPU = systems::leal::campello_gpu;
+    auto asset = GLTF::loadGLTF(kGltfTriangleWithData, kNoOpLoader);
+    ASSERT_NE(asset, nullptr);
+    renderer->setAsset(asset);
+    renderer->resize(64, 64);
+    renderer->createDefaultPipelines(GPU::PixelFormat::rgba8unorm);
+    renderer->setClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    renderer->setSkyboxEnabled(false);
+    renderer->setIBLEnabled(false);
+    HazeView at{device, renderer.get(), GLTF::loadGLTF(R"({"asset": {"version": "2.0"}, "extensionsUsed": ["KHR_materials_unlit"], "materials": [
+        {}, {"pbrMetallicRoughness": {"baseColorFactor": [0, 0, 0, 1]}, "extensions": {"KHR_materials_unlit": {}}}]})", kNoOpLoader)};
+    ASSERT_NE(at.materials, nullptr);
+    auto blue = [&](double away, double up) {
+        return at.pixel(true, away, up, [&] { return makeOffscreenTexture(64, 64); }, [&](const auto& t) { return readBackPixels(t); })[2];
+    };
+    // A black surface shows the haze alone: full * (1 - exp(-density * the mean of exp(-height / scale) * distance)).
+    Haze haze;
+    haze.color = {0.0f, 0.0f, 0.5f};
+    haze.density = 0.01f;
+    renderer->setHaze(haze);
+    const double full = blue(5000.0, 0.0);
+    ASSERT_GT(full, 120.0);
+    haze.scaleHeight = 50.0f;
+    renderer->setHaze(haze);
+    EXPECT_NEAR(blue(100.0, 0.0), full * (1.0 - std::exp(-1.0)), 3) << "level: the scale height doesn't matter";
+    for (const double up : {-60.0, 60.0}) {
+        const double climb = up / 50.0, mean = (1.0 - std::exp(-climb)) / climb, way = std::sqrt(100.0 * 100.0 + up * up);
+        EXPECT_NEAR(blue(100.0, up), full * (1.0 - std::exp(-0.01 * mean * way)), 3) << "towards " << up;
+    }
+    haze.baseHeight = -50.0f;  // the camera is one scale height above it
+    renderer->setHaze(haze);
+    EXPECT_NEAR(blue(100.0, 0.0), full * (1.0 - std::exp(-std::exp(-1.0))), 3) << "seen from above its base";
+}

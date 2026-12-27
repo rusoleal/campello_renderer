@@ -108,6 +108,8 @@ struct CameraUniforms {
     viewParams: vec4f,           // x = exposure in EV (colour x 2^EV before tone mapping)
     shadowNearViewProj: mat4x4f, // sun shadows, near cascade
     shadowNearParams: vec4f,     // x = near cascade on
+    hazeColor: vec4f,            // rgb linear, w = density at the camera's height (0: no haze)
+    hazeFalloff: vec4f,          // xyz = up / scale height, w = where it starts
 }
 
 struct Light {
@@ -644,6 +646,19 @@ fn worldMappingFrame(P: vec3f, N: vec3f, size: f32, zUp: bool) -> array<vec3f, 3
     return array<vec3f, 3>(vec3f(dot(P, T) / size, dot(P, B) / size, 0.0), T, B);
 }
 
+// Haze (Renderer::setHaze()): how much of what's at p it hides, 0 to 1. Its
+// density falls with height, summed along the way from the camera. Only called
+// when hazeColor.w > 0, the same for the whole draw: off, it costs a compare.
+fn hazeAmount(p: vec3f) -> f32 {
+    let way = p - camera.cameraPos.xyz;
+    let climb = max(dot(way, camera.hazeFalloff.xyz), -80.0);
+    var thinning = 1.0 - 0.5 * climb;
+    if (abs(climb) >= 1e-3) {
+        thinning = (1.0 - exp(-climb)) / climb;
+    }
+    return 1.0 - exp(-camera.hazeColor.w * max(length(way) - camera.hazeFalloff.w, 0.0) * thinning);
+}
+
 @fragment
 fn fs_main(vIn: VertexOut, @builtin(front_facing) frontFacing: bool) -> @location(0) vec4f {
     var v = vIn;  // world mapping replaces its texture coordinates
@@ -698,7 +713,7 @@ fn fs_main(vIn: VertexOut, @builtin(front_facing) frontFacing: bool) -> @locatio
         baseSample = mix(baseSample, second, macroBlend(baseColorUV));
         baseSample = vec4f(baseSample.rgb * macroTint(baseColorUV, mat.macroVariation), baseSample.a);
     }
-    let baseColor = baseSample * mat.baseColorFactor * v.color0;
+    var baseColor = baseSample * mat.baseColorFactor * v.color0;
 
     if (mat.viewMode > 0.5) {
         if (abs(mat.viewMode - VIEW_MODE_WORLD_NORMAL) < 0.5) {
@@ -731,11 +746,18 @@ fn fs_main(vIn: VertexOut, @builtin(front_facing) frontFacing: bool) -> @locatio
             }
             break;
         }
+        if (camera.hazeColor.w > 0.0) {
+            shadowed *= 1.0 - hazeAmount(v.worldPos);
+        }
         return vec4f(0.0, 0.0, 0.0, baseColor.a * shadowed);
     }
 
     // Unlit (KHR_materials_unlit; also line meshes).
     if (mat.unlit > 0.5) {
+        if (camera.hazeColor.w > 0.0) {  // unlit colours are display colours
+            let haze = linearToSRGBFast(toneMapKhronosPbrNeutral(camera.hazeColor.rgb * exp2(camera.viewParams.x)));
+            baseColor = vec4f(mix(baseColor.rgb, haze, hazeAmount(v.worldPos)), baseColor.a);
+        }
         return select(baseColor, capColor, cap);
     }
 
@@ -972,6 +994,9 @@ fn fs_main(vIn: VertexOut, @builtin(front_facing) frontFacing: bool) -> @locatio
     }
     var finalColor = (ambientColor + totalDiffuse + iblDiffuse * occlusion) * (1.0 - transmittance)
                    + totalSpecular + iblSpecular * occlusion + emissive + transmitted * transmittance;
+    if (camera.hazeColor.w > 0.0) {
+        finalColor = mix(finalColor, camera.hazeColor.rgb, hazeAmount(v.worldPos));
+    }
     finalColor *= exp2(camera.viewParams.x);  // exposure
     finalColor = linearToSRGBFast(toneMapKhronosPbrNeutral(finalColor));
 

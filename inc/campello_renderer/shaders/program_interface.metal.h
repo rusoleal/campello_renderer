@@ -201,6 +201,8 @@ struct CameraUniforms {
     metal::float4x4 shadowNearViewProj;  // world -> the near cascade's clip space
     metal::float4   shadowNearParams;    // x = near cascade on; y = the near map is a visibility mask, zw = its
                                          // pixels per target pixel
+    metal::float4   hazeColor;           // rgb linear, w = density at the camera's height (0: no haze)
+    metal::float4   hazeFalloff;         // xyz = up / scale height, w = where it starts
 };
 
 // One light ([[buffer(CAMPELLO_LIGHTS_BUFFER)]], LightsUniform::lights).
@@ -225,6 +227,22 @@ inline bool castsSunShadow(Light light) { return light.spotAngles.z > 0.5; }
 
 // Colour x this before tone mapping (Renderer::setExposure()).
 inline float exposureScale(constant CameraUniforms &camera) { return metal::exp2(camera.viewParams.x); }
+
+// Haze (Renderer::setHaze()): how much of what's at p it hides, 0 to 1. Its
+// density falls with height, summed along the way from the camera. Call it only
+// when hasHaze(), the same for the whole draw: off, it costs a compare.
+inline bool hasHaze(constant CameraUniforms &camera) { return camera.hazeColor.w > 0.0f; }
+inline float hazeAmount(constant CameraUniforms &camera, metal::float3 p) {
+    const metal::float3 way = p - camera.cameraPos.xyz;
+    const float climb = metal::max(metal::dot(way, camera.hazeFalloff.xyz), -80.0f);
+    const float thinning = metal::abs(climb) < 1e-3f ? 1.0f - 0.5f * climb : (1.0f - metal::exp(-climb)) / climb;
+    return 1.0f - metal::exp(-camera.hazeColor.w * metal::max(metal::length(way) - camera.hazeFalloff.w, 0.0f) * thinning);
+}
+// A linear colour at worldPos, seen through the haze. Before exposureScale().
+inline metal::float3 applyHaze(constant CameraUniforms &camera, metal::float3 color, metal::float3 worldPos) {
+    if (hasHaze(camera)) color = metal::mix(color, camera.hazeColor.rgb, hazeAmount(camera, worldPos));
+    return color;
+}
 
 // A shadow map's 3 x 3 PCF at worldPos (normal and slope offsets in shadow
 // texels); `inside`: the point is within the map.
