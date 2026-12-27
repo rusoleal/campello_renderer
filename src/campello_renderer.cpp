@@ -2660,6 +2660,7 @@ void Renderer::setScene(uint32_t index) {
             defaultCam[2] = 3.f;
             frameResources[f].cameraPositionBuffer->upload(0, 160, defaultCam);
             uploadClipUniforms(frameResources[f].cameraPositionBuffer);
+            uploadHazeUniforms(frameResources[f].cameraPositionBuffer);
         }
         if (!frameResources[f].fence) {
             frameResources[f].fence = device->createFence();
@@ -3613,16 +3614,17 @@ const Renderer::MeshPipelineEntry* Renderer::meshPipeline(
     // by state): the last request's answer, without the stage search.
     const uint64_t layoutHash = layout.hash();
     const auto& last = lastMeshPipeline;
+    bool haze = haze_.density > 0.0f;
     if (last.entry && last.program == programHandle && last.variant == variant && last.layoutHash == layoutHash &&
         last.doubleSided == doubleSided && last.blend == blend && last.colorFormat == colorFormat &&
         last.topology == topology && last.wideLines == wideLines && last.skinned == skinned && last.features == features &&
-        last.instanced == instanced) {
+        last.instanced == instanced && last.haze == haze) {
         return last.entry;
     }
     // Remembered as requested (below they're normalized), so the next
     // identical request matches.
     const LastMeshPipeline request = {nullptr, programHandle, variant,  layoutHash, doubleSided, blend,
-                                      colorFormat, topology,  wideLines, skinned,   features, instanced};
+                                      colorFormat, topology,  wideLines, skinned,   features, instanced, haze};
     const auto remember = [&](const MeshPipelineEntry* entry) {
         if (entry) {
             lastMeshPipeline = request;
@@ -3654,6 +3656,8 @@ const Renderer::MeshPipelineEntry* Renderer::meshPipeline(
         !materialSpecialization) {
         features = kAllMaterialFeatures;
     }
+    // The same fragment has the haze.
+    if (programHandle != kPbrProgram || variant != MeshProgram::textured || wideLines) haze = false;
     if (!meshRecipe.supportsBlend || !program.supportsBlend) blend = false;
     if (colorFormat == GPU::PixelFormat::invalid) colorFormat = meshRecipe.colorTarget.format;
     const bool lines = topology != GPU::PrimitiveTopology::triangleList &&
@@ -3694,6 +3698,7 @@ const Renderer::MeshPipelineEntry* Renderer::meshPipeline(
     mix(wideLines ? 1u : 0u);
     mix(features);
     mix(instanced ? 1u : 0u);
+    mix(haze ? 1u : 0u);
     if (auto it = meshPipelineCache.find(key); it != meshPipelineCache.end()) {
         return remember(it->second.pipeline ? &it->second : nullptr);
     }
@@ -3799,6 +3804,13 @@ const Renderer::MeshPipelineEntry* Renderer::meshPipeline(
     frag.entryPoint = wideLines ? program.wideLineFragment : program.fragmentEntries[(size_t)variant];
     if (features != kAllMaterialFeatures) {
         frag.constants = {{0, GPU::ShaderConstantType::uint32, (double)features}};
+    }
+    if (haze) {
+        if (program.hazeFragmentModule) {
+            frag.module = program.hazeFragmentModule;
+        } else {
+            frag.constants.push_back({1, GPU::ShaderConstantType::uint32, 1.0});  // kHaze
+        }
     }
     if (gbuffer) {
         // GBufferTargets: normal + roughness, base colour + metallic, motion.
@@ -4669,6 +4681,26 @@ void Renderer::uploadClipUniforms(const std::shared_ptr<systems::leal::campello_
     }
     static_assert(sizeof(block) == kCameraClipEnd - 160, "clip block size");
     buffer->upload(160, sizeof(block), &block);
+}
+
+void Renderer::uploadHazeUniforms(const std::shared_ptr<systems::leal::campello_gpu::Buffer>& buffer) const {
+    // CameraUniforms::hazeColor and hazeFalloff. The density at the camera's
+    // height and up / scale height are worked out here, once per frame.
+    if (!buffer) return;
+    float block[8] = {0};
+    const int up = environmentUpAxis == UpAxis::z ? 2 : 1;
+    if (haze_.density > 0.0f) {
+        for (int c = 0; c < 3; ++c) block[c] = haze_.color[(size_t)c];
+        block[3] = haze_.density;
+        if (haze_.scaleHeight > 0.0f) {
+            const float height = ((float)cameraWorldPos[up] - haze_.baseHeight) / haze_.scaleHeight;
+            block[3] *= std::exp(-std::clamp(height, -80.0f, 80.0f));
+            block[4 + up] = 1.0f / haze_.scaleHeight;
+        }
+        block[7] = std::max(haze_.startDistance, 0.0f);
+    }
+    static_assert(sizeof(block) == kCameraUniformSize - kCameraHazeOffset, "haze block size");
+    buffer->upload(kCameraHazeOffset, sizeof(block), block);
 }
 
 bool Renderer::setProgramParameters(ProgramHandle program, const void* data, size_t size) {
@@ -6493,6 +6525,8 @@ void Renderer::createDefaultPipelines(systems::leal::campello_gpu::PixelFormat c
             }
         }
         programs[kPbrProgram].fragmentModule = pixelModule;
+        programs[kPbrProgram].hazeFragmentModule =
+            device->createShaderModule(kDefaultDirectXHazePixelShader, kDefaultDirectXHazePixelShaderSize);
         programs[kPbrProgram].fragmentEntries = {"", "pixelMain", ""};
         meshRecipe.supportsBlend = false;
         // The G-buffer (renderGBuffer()): gbufferVertex (vertexMain's reads
@@ -7749,6 +7783,7 @@ void Renderer::renderToTarget(
 
             cameraPositionBuffer->upload(0, 160, camData);
             uploadClipUniforms(cameraPositionBuffer);
+            uploadHazeUniforms(cameraPositionBuffer);
         }
     }
 
@@ -11680,6 +11715,7 @@ void Renderer::render(const RenderScene& scene,
         camData[38] = (ssaaScale > 1.0f && pipelineDownsample && downsampleBindGroupLayout) ? ssaaScale : 1.0f;
         cameraPositionBuffer->upload(0, 160, camData);
             uploadClipUniforms(cameraPositionBuffer);
+            uploadHazeUniforms(cameraPositionBuffer);
     }
 
     // Update per-frame bind group (lights + camera + placeholder texture).

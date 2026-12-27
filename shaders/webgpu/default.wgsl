@@ -108,6 +108,8 @@ struct CameraUniforms {
     viewParams: vec4f,           // x = exposure in EV (colour x 2^EV before tone mapping)
     shadowNearViewProj: mat4x4f, // sun shadows, near cascade
     shadowNearParams: vec4f,     // x = near cascade on
+    hazeColor: vec4f,            // rgb linear, w = density at the camera's height (0: no haze)
+    hazeFalloff: vec4f,          // xyz = up / scale height, w = where it starts
 }
 
 struct Light {
@@ -644,6 +646,21 @@ fn worldMappingFrame(P: vec3f, N: vec3f, size: f32, zUp: bool) -> array<vec3f, 3
     return array<vec3f, 3>(vec3f(dot(P, T) / size, dot(P, B) / size, 0.0), T, B);
 }
 
+@id(1) override kHaze: u32 = 0u;  // 1: Renderer::setHaze() is on
+
+// Haze (Renderer::setHaze()): how much of what's at p it hides, 0 to 1. Its
+// density falls with height, summed along the way from the camera. Only called
+// in the hazed pipelines (kHaze): without haze it costs nothing.
+fn hazeAmount(p: vec3f) -> f32 {
+    let way = p - camera.cameraPos.xyz;
+    let climb = max(dot(way, camera.hazeFalloff.xyz), -80.0);
+    var thinning = 1.0 - 0.5 * climb;
+    if (abs(climb) >= 1e-3) {
+        thinning = (1.0 - exp(-climb)) / climb;
+    }
+    return 1.0 - exp(-camera.hazeColor.w * max(length(way) - camera.hazeFalloff.w, 0.0) * thinning);
+}
+
 @fragment
 fn fs_main(vIn: VertexOut, @builtin(front_facing) frontFacing: bool) -> @location(0) vec4f {
     var v = vIn;  // world mapping replaces its texture coordinates
@@ -698,7 +715,7 @@ fn fs_main(vIn: VertexOut, @builtin(front_facing) frontFacing: bool) -> @locatio
         baseSample = mix(baseSample, second, macroBlend(baseColorUV));
         baseSample = vec4f(baseSample.rgb * macroTint(baseColorUV, mat.macroVariation), baseSample.a);
     }
-    let baseColor = baseSample * mat.baseColorFactor * v.color0;
+    var baseColor = baseSample * mat.baseColorFactor * v.color0;
 
     if (mat.viewMode > 0.5) {
         if (abs(mat.viewMode - VIEW_MODE_WORLD_NORMAL) < 0.5) {
@@ -731,11 +748,18 @@ fn fs_main(vIn: VertexOut, @builtin(front_facing) frontFacing: bool) -> @locatio
             }
             break;
         }
+        if (kHaze != 0u) {
+            shadowed *= 1.0 - hazeAmount(v.worldPos);
+        }
         return vec4f(0.0, 0.0, 0.0, baseColor.a * shadowed);
     }
 
     // Unlit (KHR_materials_unlit; also line meshes).
     if (mat.unlit > 0.5) {
+        if (kHaze != 0u) {  // unlit colours are display colours
+            let haze = linearToSRGBFast(toneMapKhronosPbrNeutral(camera.hazeColor.rgb * exp2(camera.viewParams.x)));
+            baseColor = vec4f(mix(baseColor.rgb, haze, hazeAmount(v.worldPos)), baseColor.a);
+        }
         return select(baseColor, capColor, cap);
     }
 
@@ -821,8 +845,13 @@ fn fs_main(vIn: VertexOut, @builtin(front_facing) frontFacing: bool) -> @locatio
     }
 
     let viewDir = normalize(camera.cameraPos.xyz - v.worldPos);
-    if (dot(N, viewDir) < 0.0) {
-        N = -N;  // double-sided: light the back face as a front face
+    // Back faces of two-sided surfaces are lit as front faces. The face's own
+    // direction decides, not the shading normal's: near a silhouette a smooth
+    // normal leans away from the camera on a face that looks at it, and turning
+    // it round lit a hill's crest from below the ground. (A line has no face:
+    // its normal always turns towards the camera.)
+    if (dot(N, viewDir) < 0.0 && dot(N, faceNormal) * dot(faceNormal, viewDir) <= 0.0) {
+        N = -N;
     }
     let NdotV = max(dot(N, viewDir), 0.0001);
 
@@ -967,6 +996,9 @@ fn fs_main(vIn: VertexOut, @builtin(front_facing) frontFacing: bool) -> @locatio
     }
     var finalColor = (ambientColor + totalDiffuse + iblDiffuse * occlusion) * (1.0 - transmittance)
                    + totalSpecular + iblSpecular * occlusion + emissive + transmitted * transmittance;
+    if (kHaze != 0u) {
+        finalColor = mix(finalColor, camera.hazeColor.rgb, hazeAmount(v.worldPos));
+    }
     finalColor *= exp2(camera.viewParams.x);  // exposure
     finalColor = linearToSRGBFast(toneMapKhronosPbrNeutral(finalColor));
 

@@ -54,6 +54,7 @@ use(tracer.output());
 | Sun shadow maps | `setShadowsEnabled()`, `LightData::castShadows` | on | Metal, Vulkan, DirectX | `campello::sunVisibility()` |
 | SSAO | `setAmbientOcclusion()` | off | varies (see the setter) | automatic (applied to the frame) |
 | FXAA / SSAA | `setFxaaEnabled()` / `setSsaaScale()` | off | varies (see the setter) | automatic |
+| Haze, fog | `setHaze()` (distance and height) | off | every backend | Metal: `campello::applyHaze()` |
 | Clip planes | `setClipPlanes()` | off | Metal, Vulkan, DirectX | clip in your fragment shader (`CameraUniforms::clipPlanes`) |
 | TAA | `setTemporalAntiAliasing(true)` | off | Metal, Vulkan, DirectX | automatic (with your G-buffer stages if you move geometry) |
 | Render scale + upscaling | `setRenderScale()`, `setUpscaler()` | 1, built-in | Metal, Vulkan, DirectX (built-in); MetalFX on macOS 13 / iOS 16 | automatic |

@@ -243,6 +243,16 @@ namespace systems::leal::campello_renderer {
     /// scaler (Metal, macOS 13 / iOS 16 and later; campello_gpu's
     /// TemporalUpscaler).
     enum class Upscaler { builtin, metalFX };
+
+    /// Haze or fog between the camera and what it sees (Renderer::setHaze()).
+    struct Haze {
+        std::array<float, 3> color{0.62f, 0.72f, 0.84f};  // linear, before exposure
+        float density = 0.0f;        // per world unit at baseHeight; 0: no haze. A surface at distance d keeps exp(-density * d)
+        float scaleHeight = 0.0f;    // it gets thinner upwards, to 37 % every so many units; 0: the same at every height
+        float baseHeight = 0.0f;     // where `density` is measured, along the up axis (setEnvironmentUpAxis())
+        float startDistance = 0.0f;  // none nearer to the camera than this
+    };
+
     struct RenderStats {
         uint32_t opaqueDrawCount = 0;
         uint32_t transparentDrawCount = 0;
@@ -493,6 +503,9 @@ namespace systems::leal::campello_renderer {
             std::string name;
             std::vector<MeshVertexStage> vertexStages;
             std::shared_ptr<systems::leal::campello_gpu::ShaderModule> fragmentModule;
+            // DirectX: the PBR fragment with haze (setHaze()), a module of its
+            // own; the other backends take it as constant 1 (kHaze).
+            std::shared_ptr<systems::leal::campello_gpu::ShaderModule> hazeFragmentModule;
             // Fragment entry point per MeshProgram variant; empty = no
             // separate shader for that variant (the textured one is used).
             std::array<std::string, 3> fragmentEntries;
@@ -564,6 +577,7 @@ namespace systems::leal::campello_renderer {
             bool wideLines = false, skinned = false;
             uint32_t features = 0;
             bool instanced = false;
+            bool haze = false;
         } lastMeshPipeline;
         // Slot map of the pipeline renderPrimitive() bound; nullptr = identity.
         const std::array<int8_t, kLogicalSlotCount>* activeMeshSlots = nullptr;
@@ -680,11 +694,12 @@ namespace systems::leal::campello_renderer {
         std::array<float, 4> sectionCapColor{0.35f, 0.35f, 0.38f, 1.0f};
         bool clippingActive() const { return !clipPlanes.empty() && supportsClipPlanes(); }
         void uploadClipUniforms(const std::shared_ptr<systems::leal::campello_gpu::Buffer>& buffer) const;
-        // CameraUniforms (160 bytes) + clip block (128 bytes).
         // CameraUniforms: camera (160 bytes), clip block (128), shadow block
-        // (shadowViewProj float4x4 + shadowParams float4: 80).
+        // (two cascades and the view parameters: 176), haze (32).
         static constexpr uint64_t kCameraClipEnd = 288;
-        static constexpr uint64_t kCameraUniformSize = 464;
+        static constexpr uint64_t kCameraHazeOffset = 464;
+        static constexpr uint64_t kCameraUniformSize = 496;
+        void uploadHazeUniforms(const std::shared_ptr<systems::leal::campello_gpu::Buffer>& buffer) const;
         std::shared_ptr<systems::leal::campello_gpu::Texture> programPassDepthTexture;
         std::shared_ptr<systems::leal::campello_gpu::TextureView> programPassDepthView;
 
@@ -989,6 +1004,7 @@ namespace systems::leal::campello_renderer {
         std::shared_ptr<systems::leal::campello_gpu::Sampler> shadowSampler;
         // Exposure (setExposure()), EV: colour x 2^EV before tone mapping.
         float exposureEv = 0.0f;
+        Haze haze_;  // setHaze()
         // Screen-space ambient occlusion (setAmbientOcclusion()): AO from the
         // scene depth at the output size, then blurred and multiplied into
         // the finished frame (encodeAmbientOcclusion()).
@@ -2000,6 +2016,18 @@ namespace systems::leal::campello_renderer {
         /// (meshes and sky). 0 by default (unchanged).
         void setExposure(float ev) { exposureEv = ev; }
         float getExposure() const { return exposureEv; }
+
+        /// Haze: distant surfaces fade towards its colour (struct Haze). Off by
+        /// default (density 0), where it costs nothing: with haze the materials
+        /// are drawn by pipelines of their own, created at the first frame that
+        /// needs them (keep a tiny density rather than 0 to switch often). It covers
+        /// what the built-in materials draw, unlit ones too, on every backend;
+        /// not the sky, so take its colour from the sky at the horizon, and not
+        /// section caps or wide lines. App shader programs on Metal have
+        /// campello::applyHaze(). SSAO is applied to the finished frame, so it
+        /// darkens haze as well. The path tracer doesn't see it.
+        void setHaze(const Haze& haze) { haze_ = haze; }
+        const Haze& getHaze() const { return haze_; }
 
         /// Screen-space ambient occlusion: darkens creases, corners and
         /// contact areas of opaque geometry. Computed from the scene depth at

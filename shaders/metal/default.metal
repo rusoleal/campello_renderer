@@ -858,6 +858,9 @@ inline float4 macroVariedSample(texture2d<float> tex, sampler s, float2 uv, floa
 // ---------------------------------------------------------------------------
 constant uint kMaterialFeaturesIn [[function_constant(0)]];
 constant uint kMaterialFeatures = is_function_constant_defined(kMaterialFeaturesIn) ? kMaterialFeaturesIn : 0xFFFFFFFFu;
+// Function constant 1: Renderer::setHaze() is on. Without haze it costs nothing.
+constant uint kHazeIn [[function_constant(1)]];
+constant bool kHaze = is_function_constant_defined(kHazeIn) ? kHazeIn != 0u : false;
 constant uint kFeatureSpecular     = 1u << 0;  // KHR_materials_specular
 constant uint kFeatureSheen        = 1u << 1;
 constant uint kFeatureClearcoat    = 1u << 2;
@@ -1057,11 +1060,16 @@ fragment float4 fragmentMain_textured(
             }
             break;
         }
+        if (kHaze) shadowed *= 1.0 - campello::hazeAmount(camera, inRaw.worldPos);
         return float4(0.0, 0.0, 0.0, baseColor.a * shadowed);
     }
 
     // Unlit: return base color without lighting.
     if (mat.unlit > 0.5) {
+        if (kHaze) {  // unlit colours are display colours
+            const float3 haze = linearToSRGBFast(toneMapKhronosPbrNeutral(camera.hazeColor.rgb * campello::exposureScale(camera)));
+            baseColor.rgb = mix(baseColor.rgb, haze, campello::hazeAmount(camera, inRaw.worldPos));
+        }
         return baseColor;
     }
 
@@ -1227,8 +1235,14 @@ fragment float4 fragmentMain_textured(
 
     // Double-sided rendering: flip normals for back-facing fragments so
     // lighting and refraction treat them as front-facing.
-    if (dot(N, viewDir) < 0.0) N = -N;
-    if (dot(ccN, viewDir) < 0.0) ccN = -ccN;
+    // Back faces of two-sided surfaces are lit as front faces. The face's own
+    // direction decides, not the shading normal's: near a silhouette a smooth
+    // normal leans away from the camera on a face that looks at it, and turning
+    // it round lit a hill's crest from below the ground. (A line has no face:
+    // its normal always turns towards the camera.)
+    float faceSide = dot(faceNormal, viewDir);
+    if (dot(N, viewDir) < 0.0 && dot(N, faceNormal) * faceSide <= 0.0) N = -N;
+    if (dot(ccN, viewDir) < 0.0 && dot(ccN, faceNormal) * faceSide <= 0.0) ccN = -ccN;
 
     float  NdotV   = max(dot(N, viewDir), 0.0001f);
     float  ccNdotV = max(dot(ccN, viewDir), 0.0001f);
@@ -1593,6 +1607,7 @@ fragment float4 fragmentMain_textured(
                          + emissive + transmitted * transmittance) * ccAmbientAtten
                         + totalClearcoat + iblClearcoat;
 
+    if (kHaze) finalColor = campello::applyHaze(camera, finalColor, inRaw.worldPos);
     finalColor *= campello::exposureScale(camera);  // exposure
     finalColor = toneMapKhronosPbrNeutral(finalColor);
     finalColor = linearToSRGBFast(finalColor);

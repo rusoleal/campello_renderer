@@ -113,6 +113,7 @@ layout(std140, set = 0, binding = 24) uniform MaterialUniforms {
 // read through these macros, not copied: a copy of the block into a local
 // struct went to scratch memory on an Adreno 642L, 7x slower.)
 layout(constant_id = 0) const uint kMaterialFeatures = 0xFFFFFFFFu;
+layout(constant_id = 1) const uint kHaze = 0u;  // 1: Renderer::setHaze() is on
 const uint kFeatureSpecular     = 1u << 0;
 const uint kFeatureSheen        = 1u << 1;
 const uint kFeatureClearcoat    = 1u << 2;
@@ -179,6 +180,8 @@ layout(std140, set = 1, binding = 1) uniform CameraUniforms {
     vec4  viewParams;     // x = exposure in EV (colour x 2^EV before tone mapping)
     mat4  shadowNearViewProj;  // the near cascade (sun shadows)
     vec4  shadowNearParams;    // x = near cascade on
+    vec4  hazeColor;           // rgb linear, w = density at the camera's height (0: no haze)
+    vec4  hazeFalloff;         // xyz = up / scale height, w = where it starts
 } camera;
 
 layout(set = 1, binding = 2) uniform textureCube environmentMap;
@@ -548,6 +551,16 @@ void worldMappingFrame(vec3 P, vec3 N, float size, bool zUp, out vec2 uv, out ve
     uv = vec2(dot(P, T), dot(P, B)) / size;
 }
 
+// Haze (Renderer::setHaze()): how much of what's at p it hides, 0 to 1. Its
+// density falls with height, summed along the way from the camera. Only called
+// in the hazed pipelines (kHaze): without haze it costs nothing.
+float hazeAmount(vec3 p) {
+    vec3 way = p - camera.cameraPos.xyz;
+    float climb = max(dot(way, camera.hazeFalloff.xyz), -80.0);
+    float thinning = abs(climb) < 1e-3 ? 1.0 - 0.5 * climb : (1.0 - exp(-climb)) / climb;
+    return 1.0 - exp(-camera.hazeColor.w * max(length(way) - camera.hazeFalloff.w, 0.0) * thinning);
+}
+
 void main() {
     vec2 texcoord0In = fragTexcoord0;  // world mapping replaces it
     // Derivatives are taken unconditionally (uniform control flow).
@@ -626,12 +639,17 @@ void main() {
             }
             break;
         }
+        if (kHaze != 0u) shadowed *= 1.0 - hazeAmount(worldPos);
         outColor = vec4(0.0, 0.0, 0.0, baseColor.a * shadowed);
         return;
     }
 
     // Unlit: return base color without lighting.
     if (MAT_unlit > 0.5) {
+        if (kHaze != 0u) {  // unlit colours are display colours
+            vec3 haze = linearToSRGBFast(toneMapKhronosPbrNeutral(camera.hazeColor.rgb * exp2(camera.viewParams.x)));
+            baseColor.rgb = mix(baseColor.rgb, haze, hazeAmount(worldPos));
+        }
         outColor = baseColor;
         return;
     }
@@ -752,8 +770,14 @@ void main() {
     vec3 camPos  = camera.cameraPos.xyz;
     vec3 viewDir = normalize(camPos - worldPos);
 
-    if (dot(N, viewDir) < 0.0) N = -N;
-    if (dot(ccN, viewDir) < 0.0) ccN = -ccN;
+    // Back faces of two-sided surfaces are lit as front faces. The face's own
+    // direction decides, not the shading normal's: near a silhouette a smooth
+    // normal leans away from the camera on a face that looks at it, and turning
+    // it round lit a hill's crest from below the ground. (A line has no face:
+    // its normal always turns towards the camera.)
+    float faceSide = dot(faceNormal, viewDir);
+    if (dot(N, viewDir) < 0.0 && dot(N, faceNormal) * faceSide <= 0.0) N = -N;
+    if (dot(ccN, viewDir) < 0.0 && dot(ccN, faceNormal) * faceSide <= 0.0) ccN = -ccN;
 
     float NdotV   = max(dot(N, viewDir), 0.0001);
     float ccNdotV = max(dot(ccN, viewDir), 0.0001);
@@ -997,6 +1021,9 @@ void main() {
                        + emissive + transmitted * transmittance) * ccAmbientAtten
                       + totalClearcoat + iblClearcoat;
 
+    if (kHaze != 0u) {
+        finalColor = mix(finalColor, camera.hazeColor.rgb, hazeAmount(worldPos));
+    }
     finalColor *= exp2(camera.viewParams.x);  // exposure
     finalColor = toneMapKhronosPbrNeutral(finalColor);
     finalColor = linearToSRGBFast(finalColor);
