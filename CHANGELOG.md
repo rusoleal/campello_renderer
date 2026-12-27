@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.54.1] - 2026-12-27
+
+### Fixed
+- **Vulkan: alpha masks work on Adreno 642L** (Galaxy Tab S7 FE, Android 14), and perhaps on its relatives. The driver ignored a `discard` early in the built-in material's long shader, so the cut-out parts of leaves, grass or railings were drawn solid. The pixel is now discarded where the shader ends. No measurable cost there. The other backends are unchanged.
+- Test: `OffscreenRenderTest.AlphaMaskCutsOutTransparentParts`.
+
 ## [0.54.0] - 2026-12-27
 
 ### Added

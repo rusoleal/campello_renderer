@@ -140,7 +140,7 @@ static const char *kGltfWithBasisuTexture = R"({
 // ---------------------------------------------------------------------------
 
 TEST(VersionTest, ReturnsExpectedVersion) {
-    EXPECT_EQ(systems::leal::campello_renderer::getVersion(), "0.54.0");
+    EXPECT_EQ(systems::leal::campello_renderer::getVersion(), "0.54.1");
 }
 
 TEST(VersionTest, VersionIsNonEmpty) {
@@ -6058,6 +6058,81 @@ TEST_F(OffscreenRenderTest, SkinnedMeshesCastRayTracedShadowsWhereTheyArePosed) 
     std::printf("[Skinning] path tracer: where the rest pose would shadow %.0f, where the posed plate does %.0f\n", restTraced,
                 posedTraced);
     EXPECT_GT(restTraced, posedTraced * 3.0) << "the shadow follows the pose";
+}
+
+// glTF MASK: the parts of a lit surface whose texture is transparent aren't
+// drawn. (An Adreno 642L ignored the shader's discard and drew them.)
+TEST_F(OffscreenRenderTest, AlphaMaskCutsOutTransparentParts) {
+    if (!device) GTEST_SKIP() << "No GPU device available";
+    namespace GPU = systems::leal::campello_gpu;
+    namespace VM = systems::leal::vector_math;
+    auto sceneAsset = GLTF::loadGLTF(kGltfTriangleWithData, kNoOpLoader);
+    ASSERT_NE(sceneAsset, nullptr);
+    renderer->setAsset(sceneAsset);
+    renderer->resize(64, 64);
+    renderer->createDefaultPipelines(GPU::PixelFormat::rgba8unorm);
+    renderer->setSkyboxEnabled(false);
+    renderer->setClearColor(0.0f, 0.0f, 1.0f, 1.0f);
+    // The picture is 4 x 1: transparent, transparent, opaque, opaque (u across x).
+    auto materials = GLTF::loadGLTF(R"({"asset": {"version": "2.0"}, "extensionsUsed": ["KHR_materials_unlit"],
+        "samplers": [{"magFilter": 9728, "minFilter": 9728, "wrapS": 33071, "wrapT": 33071}],
+        "images": [{"uri": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAQAAAABCAYAAAD5PA/NAAAAEElEQVR4nGP8//8/AxSAGQAx8AP+zd5rvQAAAABJRU5ErkJggg=="}],
+        "textures": [{"sampler": 0, "source": 0}],
+        "materials": [
+        {"pbrMetallicRoughness": {"baseColorFactor": [0.8, 0.8, 0.1, 1], "baseColorTexture": {"index": 0}, "metallicFactor": 0, "roughnessFactor": 0.9},
+         "alphaMode": "MASK", "alphaCutoff": 0.27, "doubleSided": true},
+        {"pbrMetallicRoughness": {"baseColorFactor": [0.8, 0.8, 0.1, 1], "baseColorTexture": {"index": 0}}, "extensions": {"KHR_materials_unlit": {}},
+         "alphaMode": "MASK", "alphaCutoff": 0.27, "doubleSided": true}]})",
+                                    kNoOpLoader);
+    std::vector<uint32_t> quadIndices = {0, 1, 2, 0, 2, 3};
+    std::vector<float> platePositions = {-1.0f, 0.0f, -1.0f, -1.0f, 0.0f, 1.0f, 1.0f, 0.0f, 1.0f, 1.0f, 0.0f, -1.0f};
+    std::vector<float> plateNormals = {0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0};
+    std::vector<float> plateUvs = {0, 0, 0, 1, 1, 1, 1, 0};  // u = 0 at x = -1, 1 at x = 1
+    GpuMesh plate;
+    plate.vertexBuffers[Renderer::VERTEX_SLOT_POSITION] =
+        device->createBuffer(platePositions.size() * 4, GPU::BufferUsage::vertex, platePositions.data());
+    plate.vertexBuffers[Renderer::VERTEX_SLOT_NORMAL] =
+        device->createBuffer(plateNormals.size() * 4, GPU::BufferUsage::vertex, plateNormals.data());
+    plate.vertexBuffers[Renderer::VERTEX_SLOT_TEXCOORD0] =
+        device->createBuffer(plateUvs.size() * 4, GPU::BufferUsage::vertex, plateUvs.data());
+    plate.indexBuffer = device->createBuffer(quadIndices.size() * 4, GPU::BufferUsage::index, quadIndices.data());
+    plate.indexCount = 6;
+    plate.indexFormat = GPU::IndexFormat::uint32;
+    plate.vertexCount = 4;
+    plate.setBoundsFromPositions(platePositions.data(), 4);
+    RenderScene scene;
+    scene.camera.view = VM::Matrix4<double>::lookAt(VM::Vector3<double>(0.0, 4.0, 0.01), VM::Vector3<double>(0.0, 0.0, 0.0),
+                                                    VM::Vector3<double>(0.0, 0.0, -1.0));
+    scene.camera.projection = VM::Matrix4<double>::perspective(60.0 * 3.14159265358979323846 / 180.0, 1.0, 0.1, 100.0);
+    scene.camera.position = VM::Vector3<double>(0.0, 4.0, 0.01);
+    LightData sun;
+    sun.type = 0;
+    sun.direction = VM::Vector3<double>(-1.0, -1.0, 0.0);
+    sun.color = VM::Vector3<double>(1.0, 1.0, 1.0);
+    sun.intensity = 3.0f;
+    sun.castShadows = true;
+    scene.lights.push_back(sun);
+    DrawCall draw;
+    draw.mesh = &plate;
+    draw.worldTransform = VM::Matrix4<double>::identity();
+    scene.opaque = {draw};
+    auto target = makeOffscreenTexture(64, 64);
+    auto view = target->createView(GPU::PixelFormat::rgba8unorm, 1);
+    for (size_t k = 0; k < 2; ++k) {
+        GpuMaterial* masked = renderer->uploadMaterial((*materials->materials)[k], *materials);
+        ASSERT_NE(masked, nullptr);
+        scene.opaque[0].material = masked;
+        renderer->render(scene, view);
+        const auto pixels = readBackPixels(target);
+        // The plate covers columns 18 to 46: 24 is transparent, 40 opaque.
+        const uint8_t* cut = &pixels[(32 * 64 + 24) * 4];
+        const uint8_t* solid = &pixels[(32 * 64 + 40) * 4];
+        std::printf("[AlphaMask] %s: cut out %d %d %d, solid %d %d %d\n", k ? "unlit" : "lit", cut[0], cut[1], cut[2], solid[0], solid[1], solid[2]);
+        EXPECT_LT(cut[0], 5) << "the background, not the plate";
+        EXPECT_GT(cut[2], 250) << "the background, not the plate";
+        EXPECT_GT(solid[0], 60) << "the plate";
+        EXPECT_LT(solid[2], 200) << "the plate";
+    }
 }
 
 // Alpha-tested casters (glTF MASK): a plate whose base colour texture is

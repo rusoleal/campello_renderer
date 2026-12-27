@@ -619,10 +619,10 @@ void main() {
         transmission *= texture(sampler2D(transmissionTexture, baseColorSampler), transUV).r;
     }
 
-    // Alpha mask.
-    if (mat.alphaMode > 0.5 && mat.alphaMode < 1.5 && baseColor.a < mat.alphaCutoff) {
-        discard;
-    }
+    // Alpha mask. The pixel is discarded where main() ends, not here: an Adreno
+    // 642L (Android 14) ignores a discard this early in a shader this long, and
+    // drew the cut-out parts of leaves.
+    bool cutOut = mat.alphaMode > 0.5 && mat.alphaMode < 1.5 && baseColor.a < mat.alphaCutoff;
 
     // A shadow catcher (Renderer::setMaterialShadowCatcher()): black at the
     // base colour's alpha where the sun is blocked, clear where it reaches,
@@ -641,6 +641,7 @@ void main() {
         }
         if (kHaze != 0u) shadowed *= 1.0 - hazeAmount(worldPos);
         outColor = vec4(0.0, 0.0, 0.0, baseColor.a * shadowed);
+        if (cutOut) discard;
         return;
     }
 
@@ -651,6 +652,7 @@ void main() {
             baseColor.rgb = mix(baseColor.rgb, haze, hazeAmount(worldPos));
         }
         outColor = baseColor;
+        if (cutOut) discard;
         return;
     }
 
@@ -1033,4 +1035,5 @@ void main() {
     // applied above (MASK); only BLEND (2) actually blends by baseColor.a.
     float outAlpha = (mat.alphaMode < 1.5) ? 1.0 : baseColor.a;
     outColor = vec4(finalColor, outAlpha);
+    if (cutOut) discard;
 }
