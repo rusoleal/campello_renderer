@@ -273,6 +273,21 @@ inline float shadowLookup(metal::depth2d<float> shadowMap, metal::float4x4 M, fl
     return lit / 9.0;
 }
 
+// One bilinear comparison instead of nine, for simple lighting.
+inline float shadowLookupFast(metal::depth2d<float> shadowMap, metal::float4x4 M, float texel, metal::float3 worldPos,
+                              metal::float3 N, metal::float3 L, thread bool &inside) {
+    constexpr metal::sampler shadowSampler(metal::coord::normalized, metal::filter::linear,
+                                           metal::address::clamp_to_edge, metal::compare_func::less_equal);
+    const float worldTexel = 2.0 * texel / metal::max(metal::length(metal::float3(M[0][0], M[1][0], M[2][0])), 1e-6);
+    const float depthPerWorld = metal::length(metal::float3(M[0][2], M[1][2], M[2][2]));
+    const float slope = 1.5 - metal::saturate(metal::dot(N, L));
+    const metal::float4 clip = M * metal::float4(worldPos + N * worldTexel * (0.5 + slope), 1.0);
+    const metal::float2 uv = metal::float2(clip.x * 0.5 + 0.5, 0.5 - clip.y * 0.5);
+    inside = metal::all(uv >= metal::float2(2.0 * texel)) && metal::all(uv <= metal::float2(1.0 - 2.0 * texel));
+    if (!inside) return 1.0;
+    return shadowMap.sample_compare(shadowSampler, uv, metal::min(clip.z - depthPerWorld * worldTexel, 1.0), metal::level(0));
+}
+
 // How lit `worldPos` is by the sun (the castsSunShadow() light): 1 lit ..
 // 0 shadowed. The ray traced visibility mask at this pixel when set
 // (Renderer::setShadowMask()), else the two shadow map cascades (the near
@@ -293,6 +308,22 @@ inline float sunVisibility(constant CameraUniforms &camera, metal::depth2d<float
         if (inside) return lit;
     }
     return shadowLookup(shadowMap, camera.shadowViewProj, camera.shadowParams.y, worldPos, N, L, inside);
+}
+inline float sunVisibilityFast(constant CameraUniforms &camera, metal::depth2d<float> shadowMap,
+                           metal::depth2d<float> shadowMapNear, metal::float3 worldPos, metal::float3 N,
+                           metal::float3 L, metal::float4 fragPosition) {
+    if (camera.shadowNearParams.y > 0.5) {
+        const metal::uint2 size = metal::uint2(shadowMapNear.get_width(), shadowMapNear.get_height());
+        const metal::uint2 pixel = metal::min(metal::uint2(fragPosition.xy * camera.shadowNearParams.zw), size - 1);
+        return metal::saturate(shadowMapNear.read(pixel));
+    }
+    if (camera.shadowParams.x < 0.5) return 1.0;
+    bool inside = false;
+    if (camera.shadowNearParams.x > 0.5) {
+        const float lit = shadowLookupFast(shadowMapNear, camera.shadowNearViewProj, camera.shadowParams.y, worldPos, N, L, inside);
+        if (inside) return lit;
+    }
+    return shadowLookupFast(shadowMap, camera.shadowViewProj, camera.shadowParams.y, worldPos, N, L, inside);
 }
 
 // The screen lighting texel for this fragment in its first third

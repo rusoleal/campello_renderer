@@ -870,6 +870,10 @@ constant uint kFeatureAnisotropy   = 1u << 5;
 constant uint kFeatureWorldMapping = 1u << 6;
 constant uint kFeatureUnlit        = 1u << 7;
 constant uint kFeatureViewMode     = 1u << 8;  // the debug views (setViewMode())
+constant uint kFeatureAlphaMask    = 1u << 9;  // alphaMode MASK: discards
+constant uint kFeatureClipping     = 1u << 10; // clip planes, section caps (set per frame)
+constant uint kFeatureSimple       = 1u << 11; // setSimpleLighting(); never in the general pipeline
+constant bool kSimpleLighting = kMaterialFeatures != 0xFFFFFFFFu && (kMaterialFeatures & kFeatureSimple) != 0u;
 
 // The material as the specialized pipeline sees it: the off features' values
 // are the constants they already hold, so the compiler folds their branches.
@@ -995,12 +999,15 @@ fragment float4 fragmentMain_textured(
     // Clip planes (Renderer::setClipPlanes()): discard the clipped side. With
     // section caps on, back faces of single-sided surfaces (the inside of a
     // cut solid, visible through the cut) take the cap colour.
-    for (uint i = 0; i < camera.clipInfo.x; ++i) {
+    // Only in the pipelines that need it: with a discard anywhere in it, a
+    // fragment shader is run for hidden surfaces too (Apple's and other tile
+    // based GPUs can't remove them first, early depth writes are off).
+    if (kMaterialFeatures & kFeatureClipping) for (uint i = 0; i < camera.clipInfo.x; ++i) {
         if (dot(camera.clipPlanes[i].xyz, inRaw.worldPos) + camera.clipPlanes[i].w < 0.0) {
             discard_fragment();
         }
     }
-    if (camera.clipInfo.y != 0 && !frontFacing && mat.doubleSided < 0.5) {
+    if ((kMaterialFeatures & kFeatureClipping) && camera.clipInfo.y != 0 && !frontFacing && mat.doubleSided < 0.5) {
         return float4(camera.capColor.rgb, 1.0);
     }
 
@@ -1041,7 +1048,7 @@ fragment float4 fragmentMain_textured(
     }
 
     // Alpha mask.
-    if (mat.alphaMode > 0.5 && mat.alphaMode < 1.5 && baseColor.a < mat.alphaCutoff) {
+    if ((kMaterialFeatures & kFeatureAlphaMask) && mat.alphaMode > 0.5 && mat.alphaMode < 1.5 && baseColor.a < mat.alphaCutoff) {
         discard_fragment();
     }
 
@@ -1071,6 +1078,53 @@ fragment float4 fragmentMain_textured(
             baseColor.rgb = mix(baseColor.rgb, haze, campello::hazeAmount(camera, inRaw.worldPos));
         }
         return baseColor;
+    }
+
+    // Simple lighting (Renderer::setSimpleLighting()): a rough dielectric under
+    // the sky and the lights, without normal map, highlights or reflections.
+    if (kSimpleLighting) {
+        float3 Ns = normalize(in.worldNormal);
+        // Back faces are lit as front faces (as below).
+        const float3 toCamera = camera.cameraPos.xyz - inRaw.worldPos;
+        if (dot(Ns, toCamera) < 0.0 && dot(Ns, faceNormal) * dot(faceNormal, toCamera) <= 0.0) Ns = -Ns;
+        // The 0.03: the sky's share of a rough surface's reflection.
+        float3 lit = mat.iblEnabled > 0.5
+            ? (baseColor.rgb + 0.03) * irradianceEnvironmentMap.sample(environmentSampler, Ns, level(0.0)).rgb * mat.environmentIntensity
+            : baseColor.rgb * 0.25;
+        for (uint32_t i = 0; i < lights.count && i < 4; i++) {
+            const Light light = lights.lights[i];
+            float3 L = light.position.xyz;
+            float strength = light.color.w;
+            if (light.position.w > 0.5) {
+                L -= inRaw.worldPos;
+                const float d2 = max(dot(L, L), 0.0001);
+                strength /= d2;
+                if (light.direction.w > 0.0) {
+                    const float n2 = d2 / (light.direction.w * light.direction.w);
+                    const float falloff = saturate(1.0 - n2 * n2);
+                    strength *= falloff * falloff;
+                }
+            }
+            L = normalize(L);
+            if (light.position.w > 1.5) {
+                strength *= smoothstep(cos(light.spotAngles.y), cos(light.spotAngles.x), dot(-L, normalize(light.direction.xyz)));
+            }
+            const float NdotL = dot(Ns, L);
+            if (NdotL <= 0.0 || strength <= 0.0) continue;
+            if (light.spotAngles.z > 0.5) {
+                strength *= campello::sunVisibilityFast(camera, shadowMap, shadowMapNear, inRaw.worldPos, Ns, L, inRaw.clipPosition);
+            }
+            lit += baseColor.rgb * (NdotL * strength * 0.96 / M_PI_F) * light.color.xyz;
+        }
+        float3 glow = mat.emissiveFactor.xyz;
+        if (mat.hasEmissiveTexture > 0.5) {
+            glow *= emissiveTexture.sample(emissiveSampler, textureUV(untransformedUV0(in.texcoord0, mat.uvTransformRow0, mat.uvTransformRow1),
+                in.texcoord1, mat.texCoord1Mask, kUV1Emissive, mat.emissiveUvTransformRow0, mat.emissiveUvTransformRow1)).rgb;
+        }
+        lit += glow;
+        if (kHaze) lit = campello::applyHaze(camera, lit, inRaw.worldPos);
+        lit = linearToSRGBFast(toneMapKhronosPbrNeutral(lit * campello::exposureScale(camera)));
+        return float4(lit, 1.0);
     }
 
     // TEXCOORD_0 as authored, for the textures with their own transforms.

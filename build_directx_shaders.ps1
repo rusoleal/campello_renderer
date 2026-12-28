@@ -55,6 +55,8 @@ $Entries = @(
     @{ Name = "default_vs";      Profile = "vs_6_0"; Entry = "vertexMain";           CArray = "kDefaultDirectXVertShader";             Source = "default.hlsl";  Header = "directx_default.h" },
     @{ Name = "default_ps";      Profile = "ps_6_0"; Entry = "pixelMain";             CArray = "kDefaultDirectXPixelShader";            Source = "default.hlsl";  Header = "directx_default.h" },
     @{ Name = "default_haze_ps"; Profile = "ps_6_0"; Entry = "pixelMain";             CArray = "kDefaultDirectXHazePixelShader";        Source = "default.hlsl";  Header = "directx_default.h"; Defines = @("-D", "HAZE=1") },
+    @{ Name = "simple_ps";       Profile = "ps_6_0"; Entry = "pixelSimple";           CArray = "kDefaultDirectXSimplePixelShader";      Source = "default.hlsl";  Header = "directx_default.h" },
+    @{ Name = "simple_haze_ps";  Profile = "ps_6_0"; Entry = "pixelSimple";           CArray = "kDefaultDirectXSimpleHazePixelShader";  Source = "default.hlsl";  Header = "directx_default.h"; Defines = @("-D", "HAZE=1") },
     @{ Name = "fxaa_vs";         Profile = "vs_6_0"; Entry = "fxaaVertex";            CArray = "kDefaultDirectXFxaaVertShader";         Source = "default.hlsl";  Header = "directx_default.h" },
     @{ Name = "fxaa_ps";         Profile = "ps_6_0"; Entry = "fxaaPixel";             CArray = "kDefaultDirectXFxaaPixelShader";        Source = "default.hlsl";  Header = "directx_default.h" },
     @{ Name = "downsample_ps";   Profile = "ps_6_0"; Entry = "downsamplePixel";       CArray = "kDefaultDirectXDownsamplePixelShader";  Source = "default.hlsl";  Header = "directx_default.h" },

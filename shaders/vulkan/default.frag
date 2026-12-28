@@ -123,6 +123,10 @@ const uint kFeatureAnisotropy   = 1u << 5;
 const uint kFeatureWorldMapping = 1u << 6;
 const uint kFeatureUnlit        = 1u << 7;
 const uint kFeatureViewMode     = 1u << 8;
+const uint kFeatureAlphaMask    = 1u << 9;   // alphaMode MASK: discards
+const uint kFeatureClipping     = 1u << 10;  // clip planes, section caps (set per frame)
+const uint kFeatureSimple       = 1u << 11;  // setSimpleLighting(); never in the general pipeline
+const bool kSimpleLighting = kMaterialFeatures != 0xFFFFFFFFu && (kMaterialFeatures & kFeatureSimple) != 0u;
 #define MAT_specularFactor ((kMaterialFeatures & kFeatureSpecular) != 0u ? mat.specularFactor : 1.0)
 #define MAT_hasSpecularTexture ((kMaterialFeatures & kFeatureSpecular) != 0u ? mat.hasSpecularTexture : 0.0)
 #define MAT_hasSpecularColorTexture ((kMaterialFeatures & kFeatureSpecular) != 0u ? mat.hasSpecularColorTexture : 0.0)
@@ -495,6 +499,27 @@ float sunShadow(vec3 P, vec3 N, vec3 L) {
     return shadowLookup(shadowMap, camera.shadowViewProj, camera.shadowParams.y, P, N, L, inside);
 }
 
+// One bilinear comparison instead of nine, for simple lighting.
+float shadowLookupFast(texture2D map, mat4 M, float texel, vec3 P, vec3 N, vec3 L, out bool inside) {
+    float worldTexel = 2.0 * texel / max(length(vec3(M[0][0], M[1][0], M[2][0])), 1e-6);
+    float depthPerWorld = length(vec3(M[0][2], M[1][2], M[2][2]));
+    float slope = 1.5 - clamp(dot(N, L), 0.0, 1.0);
+    vec4 clip = M * vec4(P + N * worldTexel * (0.5 + slope), 1.0);
+    vec2 uv = vec2(clip.x * 0.5 + 0.5, 0.5 - clip.y * 0.5);
+    inside = all(greaterThanEqual(uv, vec2(2.0 * texel))) && all(lessThanEqual(uv, vec2(1.0 - 2.0 * texel)));
+    if (!inside) return 1.0;
+    return textureLod(sampler2DShadow(map, shadowSampler), vec3(uv, min(clip.z - depthPerWorld * worldTexel, 1.0)), 0.0);
+}
+float sunShadowFast(vec3 P, vec3 N, vec3 L) {
+    if (camera.shadowParams.x < 0.5) return 1.0;
+    bool inside = false;
+    if (camera.shadowNearParams.x > 0.5) {
+        float lit = shadowLookupFast(shadowMapNear, camera.shadowNearViewProj, camera.shadowParams.y, P, N, L, inside);
+        if (inside) return lit;
+    }
+    return shadowLookupFast(shadowMap, camera.shadowViewProj, camera.shadowParams.y, P, N, L, inside);
+}
+
 // Macro variation (Renderer::setMaterialMacroVariation()): a world-mapped
 // texture breaks up its tiling over a few repeats. A second sample, rotated
 // and scaled, shows through in large patches, and brightness and warmth
@@ -588,12 +613,15 @@ void main() {
     // Clip planes (Renderer::setClipPlanes()): discard the clipped side. With
     // section caps on, back faces of single-sided surfaces (the inside of a
     // cut solid, visible through the cut) take the cap colour.
-    for (uint i = 0u; i < camera.clipInfo.x; ++i) {
+    // Only in the pipelines that need it: with a discard anywhere in it, a
+    // fragment shader is run for hidden surfaces too (Apple's and other tile
+    // based GPUs can't remove them first, early depth writes are off).
+    if ((kMaterialFeatures & kFeatureClipping) != 0u) for (uint i = 0u; i < camera.clipInfo.x; ++i) {
         if (dot(camera.clipPlanes[i].xyz, worldPos) + camera.clipPlanes[i].w < 0.0) {
             discard;
         }
     }
-    if (camera.clipInfo.y != 0u && !gl_FrontFacing && mat.doubleSided < 0.5) {
+    if ((kMaterialFeatures & kFeatureClipping) != 0u && camera.clipInfo.y != 0u && !gl_FrontFacing && mat.doubleSided < 0.5) {
         outColor = vec4(camera.capColor.rgb, 1.0);
         return;
     }
@@ -622,7 +650,7 @@ void main() {
     // Alpha mask. The pixel is discarded where main() ends, not here: an Adreno
     // 642L (Android 14) ignores a discard this early in a shader this long, and
     // drew the cut-out parts of leaves.
-    bool cutOut = mat.alphaMode > 0.5 && mat.alphaMode < 1.5 && baseColor.a < mat.alphaCutoff;
+    bool cutOut = (kMaterialFeatures & kFeatureAlphaMask) != 0u && mat.alphaMode > 0.5 && mat.alphaMode < 1.5 && baseColor.a < mat.alphaCutoff;
 
     // A shadow catcher (Renderer::setMaterialShadowCatcher()): black at the
     // base colour's alpha where the sun is blocked, clear where it reaches,
@@ -652,6 +680,54 @@ void main() {
             baseColor.rgb = mix(baseColor.rgb, haze, hazeAmount(worldPos));
         }
         outColor = baseColor;
+        if (cutOut) discard;
+        return;
+    }
+
+    // Simple lighting (Renderer::setSimpleLighting()): a rough dielectric under
+    // the sky and the lights, without normal map, highlights or reflections
+    // (default.metal).
+    if (kSimpleLighting) {
+        vec3 Ns = normalize(worldNormalIn);
+        // Back faces are lit as front faces (as below).
+        vec3 toCamera = camera.cameraPos.xyz - worldPos;
+        if (dot(Ns, toCamera) < 0.0 && dot(Ns, faceNormal) * dot(faceNormal, toCamera) <= 0.0) Ns = -Ns;
+        // The 0.03: the sky's share of a rough surface's reflection.
+        vec3 lit = mat.iblEnabled > 0.5
+            ? (baseColor.rgb + 0.03) * textureLod(samplerCube(irradianceMap, environmentSampler), Ns, 0.0).rgb * mat.environmentIntensity
+            : baseColor.rgb * 0.25;
+        for (uint i = 0u; i < lightsBlock.lightCount && i < 4u; i++) {
+            Light light = lightsBlock.lights[i];
+            vec3 L = light.position.xyz;
+            float strength = light.color.w;
+            if (light.position.w > 0.5) {
+                L -= worldPos;
+                float d2 = max(dot(L, L), 0.0001);
+                strength /= d2;
+                if (light.direction.w > 0.0) {
+                    float n2 = d2 / (light.direction.w * light.direction.w);
+                    float falloff = clamp(1.0 - n2 * n2, 0.0, 1.0);
+                    strength *= falloff * falloff;
+                }
+            }
+            L = normalize(L);
+            if (light.position.w > 1.5) {
+                strength *= smoothstep(cos(light.spotAngles.y), cos(light.spotAngles.x), dot(-L, normalize(light.direction.xyz)));
+            }
+            float NdotL = dot(Ns, L);
+            if (NdotL <= 0.0 || strength <= 0.0) continue;
+            if (light.spotAngles.z > 0.5) strength *= sunShadowFast(worldPos, Ns, L);
+            lit += baseColor.rgb * (NdotL * strength * 0.96 / PI) * light.color.xyz;
+        }
+        vec3 glow = mat.emissiveFactor.xyz;
+        if (mat.hasEmissiveTexture > 0.5) {
+            vec2 glowUV = textureUV(texcoord0In, fragTexcoord1, mat.texCoord1Mask, kUV1Emissive,
+                                    mat.emissiveUvTransformRow0, mat.emissiveUvTransformRow1);
+            glow *= texture(sampler2D(emissiveTexture, emissiveSampler), glowUV).rgb;
+        }
+        lit += glow;
+        if (kHaze != 0u) lit = mix(lit, camera.hazeColor.rgb, hazeAmount(worldPos));
+        outColor = vec4(linearToSRGBFast(toneMapKhronosPbrNeutral(lit * exp2(camera.viewParams.x))), 1.0);
         if (cutOut) discard;
         return;
     }

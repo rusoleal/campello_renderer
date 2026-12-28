@@ -203,10 +203,12 @@ struct DrawScene {
 // Adreno drivers; shading then has no image-based light.
 bool gBakeIbl = true;
 bool gSpecialize = true;
+bool gSimple = false;       // --simple: setSimpleLighting(true)
 bool gViewCulling = true;  // --no-cull: setViewCulling(false)
 
 void createPipelines(Renderer& renderer) {
     renderer.setMaterialSpecialization(gSpecialize);
+    renderer.setSimpleLighting(gSimple);
     renderer.setViewCulling(gViewCulling);
     renderer.createDefaultPipelines(GPU::PixelFormat::rgba8unorm);
 }
@@ -305,6 +307,7 @@ int main(int argc, char** argv) {
     bool specialize = true;
     for (int i = 1; i < argc; ++i) {
         if (std::string(argv[i]) == "--general") specialize = false;
+        else if (std::string(argv[i]) == "--simple") gSimple = true;
         else if (std::string(argv[i]) == "--no-ibl") gBakeIbl = false;
         else if (std::string(argv[i]) == "--no-cull") gViewCulling = false;
         else args.push_back(argv[i]);

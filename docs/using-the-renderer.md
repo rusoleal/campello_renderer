@@ -55,6 +55,7 @@ use(tracer.output());
 | SSAO | `setAmbientOcclusion()` | off | varies (see the setter) | automatic (applied to the frame) |
 | FXAA / SSAA | `setFxaaEnabled()` / `setSsaaScale()` | off | varies (see the setter) | automatic |
 | Haze, fog | `setHaze()` (distance and height) | off | every backend | Metal: `campello::applyHaze()` |
+| Simple lighting (slow GPUs) | `setSimpleLighting()` | off | Metal, Vulkan, DirectX | not affected |
 | Clip planes | `setClipPlanes()` | off | Metal, Vulkan, DirectX | clip in your fragment shader (`CameraUniforms::clipPlanes`) |
 | TAA | `setTemporalAntiAliasing(true)` | off | Metal, Vulkan, DirectX | automatic (with your G-buffer stages if you move geometry) |
 | Render scale + upscaling | `setRenderScale()`, `setUpscaler()` | 1, built-in | Metal, Vulkan, DirectX (built-in); MetalFX on macOS 13 / iOS 16 | automatic |

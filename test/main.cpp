@@ -140,7 +140,7 @@ static const char *kGltfWithBasisuTexture = R"({
 // ---------------------------------------------------------------------------
 
 TEST(VersionTest, ReturnsExpectedVersion) {
-    EXPECT_EQ(systems::leal::campello_renderer::getVersion(), "0.54.2");
+    EXPECT_EQ(systems::leal::campello_renderer::getVersion(), "0.55.0");
 }
 
 TEST(VersionTest, VersionIsNonEmpty) {
@@ -3127,14 +3127,19 @@ TEST_F(OffscreenRenderTest, SunCastsShadowsOnOpaqueGeometry) {
         const auto pixels = readBackPixels(tex);
         return [pixels](int x, int y) { return double(pixels[(size_t(y) * 64 + size_t(x)) * 4]); };
     };
-    const auto lit = renderRed(false);
-    const auto shadowed = renderRed(true);
+    for (const bool simple : {false, true}) {
+        SCOPED_TRACE(simple ? "simple lighting" : "full lighting");
+        renderer->setSimpleLighting(simple);
+        const auto lit = renderRed(false);
+        const auto shadowed = renderRed(true);
+        EXPECT_GT(lit(32, 32), 40.0) << "the sun lights the ground";
+        EXPECT_LT(shadowed(32, 32), lit(32, 32) * 0.7) << "no shadow under the plate";
+        EXPECT_NEAR(shadowed(10, 40), lit(10, 40), 4.0) << "ground away from the plate darkened too";
+        EXPECT_NEAR(shadowed(32, 24), lit(32, 24), 4.0) << "the plate shadows itself";
+    }
+    renderer->setSimpleLighting(false);
     renderer->setShadowsEnabled(true);
     renderer->setEnvironmentIntensity(1.0f);
-    EXPECT_GT(lit(32, 32), 40.0) << "the sun lights the ground";
-    EXPECT_LT(shadowed(32, 32), lit(32, 32) * 0.7) << "no shadow under the plate";
-    EXPECT_NEAR(shadowed(10, 40), lit(10, 40), 4.0) << "ground away from the plate darkened too";
-    EXPECT_NEAR(shadowed(32, 24), lit(32, 24), 4.0) << "the plate shadows itself";
 }
 
 // Sun shadows of deformed casters land where the casters are drawn: a plate
@@ -9719,6 +9724,124 @@ TEST_F(OffscreenRenderTest, SpecializedMaterialsRenderAsTheGeneralShader) {
     EXPECT_NE(plain, at(general, 53, 24)) << "clearcoat";
     EXPECT_NE(plain, at(general, 85, 24)) << "sheen";
     EXPECT_NE(plain, at(general, 53, 42)) << "unlit";
+}
+
+// Simple lighting (setSimpleLighting()): off by default; on, rough dielectrics
+// look nearly the same, and every other material exactly the same.
+TEST_F(OffscreenRenderTest, SimpleLightingChangesOnlyRoughDielectricsAndLittle) {
+    if (!device) GTEST_SKIP() << "No GPU device available";
+    namespace GPU = systems::leal::campello_gpu;
+    namespace VM = systems::leal::vector_math;
+    auto sceneAsset = GLTF::loadGLTF(kGltfTriangleWithData, kNoOpLoader);
+    auto asset = GLTF::loadGLTF(R"({"asset": {"version": "2.0"}, "extensionsUsed": ["KHR_materials_unlit", "KHR_materials_clearcoat"], "materials": [
+        {"pbrMetallicRoughness": {"baseColorFactor": [0.6, 0.3, 0.2, 1], "metallicFactor": 0, "roughnessFactor": 0.9}},
+        {"pbrMetallicRoughness": {"baseColorFactor": [0.1, 0.1, 0.1, 1], "metallicFactor": 0, "roughnessFactor": 1}, "emissiveFactor": [0, 0.5, 0]},
+        {"pbrMetallicRoughness": {"baseColorFactor": [0.6, 0.3, 0.2, 1], "metallicFactor": 0, "roughnessFactor": 0.9}, "doubleSided": true},
+        {"pbrMetallicRoughness": {"baseColorFactor": [0.6, 0.3, 0.2, 0.2], "metallicFactor": 0, "roughnessFactor": 0.9}, "alphaMode": "MASK"},
+        {"pbrMetallicRoughness": {"baseColorFactor": [0.6, 0.3, 0.2, 1], "metallicFactor": 1, "roughnessFactor": 0.9}},
+        {"pbrMetallicRoughness": {"baseColorFactor": [0.6, 0.3, 0.2, 1], "metallicFactor": 0, "roughnessFactor": 0.2}},
+        {"pbrMetallicRoughness": {"baseColorFactor": [0.6, 0.3, 0.2, 1]}, "extensions": {"KHR_materials_unlit": {}}},
+        {"pbrMetallicRoughness": {"baseColorFactor": [0.6, 0.3, 0.2, 1], "metallicFactor": 0, "roughnessFactor": 0.9},
+         "extensions": {"KHR_materials_clearcoat": {"clearcoatFactor": 1.0, "clearcoatRoughnessFactor": 0.1}}}]})", kNoOpLoader);
+    ASSERT_NE(sceneAsset, nullptr);
+    ASSERT_NE(asset, nullptr);
+    ASSERT_EQ(asset->materials->size(), 8u);
+    renderer->setAsset(sceneAsset);
+    renderer->resize(128, 64);
+    renderer->createDefaultPipelines(GPU::PixelFormat::rgba8unorm);
+    renderer->setClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    renderer->setSkyboxEnabled(false);
+    renderer->setShadowsEnabled(false);
+    EXPECT_FALSE(renderer->getSimpleLighting());
+
+    std::vector<float> positions = {-0.2f, -0.2f, 0.0f, 0.2f, -0.2f, 0.0f, 0.2f, 0.2f, 0.0f, -0.2f, 0.2f, 0.0f};
+    std::vector<float> normals = {0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1};
+    std::vector<uint32_t> indices = {0, 1, 2, 0, 2, 3};
+    GpuMesh quad;
+    quad.vertexBuffers[Renderer::VERTEX_SLOT_POSITION] = device->createBuffer(positions.size() * 4, GPU::BufferUsage::vertex, positions.data());
+    quad.vertexBuffers[Renderer::VERTEX_SLOT_NORMAL] = device->createBuffer(normals.size() * 4, GPU::BufferUsage::vertex, normals.data());
+    quad.indexBuffer = device->createBuffer(indices.size() * 4, GPU::BufferUsage::index, indices.data());
+    quad.indexCount = 6;
+    quad.indexFormat = GPU::IndexFormat::uint32;
+    quad.vertexCount = 4;
+    quad.layout = nullptr;
+    quad.setBoundsFromPositions(positions.data(), 4);
+
+    RenderScene scene;
+    const VM::Vector3<double> eye(0.0, 0.0, 2.2);
+    scene.camera.position = eye;
+    scene.camera.view = VM::Matrix4<double>::lookAt(eye, VM::Vector3<double>(0.0, 0.0, 0.0), VM::Vector3<double>(0.0, 1.0, 0.0));
+    scene.camera.projection = VM::Matrix4<double>::perspective(45.0 * 3.14159265358979323846 / 180.0, 2.0, 0.1, 100.0);
+    LightData sun;
+    sun.direction = VM::Vector3<double>(0.3, -0.5, -1.0);
+    sun.color = VM::Vector3<double>(1.0, 1.0, 1.0);
+    sun.intensity = 2.0f;
+    scene.lights.push_back(sun);
+    LightData lamp;  // a spot light on the left half
+    lamp.type = 2;
+    lamp.position = VM::Vector3<double>(-0.7, 0.0, 1.5);
+    lamp.direction = VM::Vector3<double>(0.0, 0.0, -1.0);
+    lamp.color = VM::Vector3<double>(1.0, 0.8, 0.5);
+    lamp.intensity = 2.0f;
+    lamp.range = 5.0f;
+    lamp.innerConeAngle = 0.3f;
+    lamp.outerConeAngle = 0.6f;
+    scene.lights.push_back(lamp);
+    for (size_t i = 0; i < 8; ++i) {
+        DrawCall draw;
+        draw.mesh = &quad;
+        draw.material = renderer->uploadMaterial((*asset->materials)[i], *asset);
+        ASSERT_NE(draw.material, nullptr);
+        draw.worldTransform = VM::Matrix4<double>::translate(
+            VM::Vector3<double>(-0.75 + 0.5 * double(i % 4), i < 4 ? 0.25 : -0.25, 0.0));
+        if (i == 2) draw.worldTransform.data[10] = -1.0, draw.worldTransform.data[0] = -1.0;  // turned round: its back is seen
+        scene.opaque.push_back(draw);
+    }
+    const auto render = [&] {
+        auto tex = makeOffscreenTexture(128, 64);
+        auto view = tex->createView(GPU::PixelFormat::rgba8unorm, 1);
+        renderer->render(scene, view);
+        renderer->render(scene, view);
+        const auto p = readBackPixels(tex);
+        std::array<std::array<int, 3>, 8> centres;
+        for (int i = 0; i < 8; ++i) {
+            const size_t at = (size_t(i < 4 ? 23 : 41) * 128 + size_t(38.0 + 17.5 * (i % 4))) * 4;
+            for (int c = 0; c < 3; ++c) centres[size_t(i)][size_t(c)] = p[at + size_t(c)];
+        }
+        return centres;
+    };
+    for (const bool ibl : {true, false}) {
+        SCOPED_TRACE(ibl ? "with the sky" : "without the sky");
+        renderer->setIBLEnabled(ibl);
+        for (const bool hazy : {false, true}) {
+            SCOPED_TRACE(hazy ? "haze" : "no haze");
+            Haze haze;
+            haze.color = {0.1f, 0.2f, 0.6f};
+            haze.density = hazy ? 0.3f : 0.0f;
+            renderer->setHaze(haze);
+            renderer->setSimpleLighting(false);
+            const auto full = render();
+            const size_t pipelines = renderer->meshPipelineCount();
+            renderer->setSimpleLighting(true);
+            const auto simple = render();
+#if defined(__EMSCRIPTEN__)
+            EXPECT_EQ(renderer->meshPipelineCount(), pipelines);
+#else
+            if (ibl) EXPECT_GT(renderer->meshPipelineCount(), pipelines) << "simple lighting isn't used";
+#endif
+            renderer->setSimpleLighting(false);
+            EXPECT_EQ(render(), full) << "off again";
+            for (int i = 0; i < 8; ++i) {
+                for (int c = 0; c < 3; ++c) {
+                    EXPECT_NEAR(simple[size_t(i)][size_t(c)], full[size_t(i)][size_t(c)], i < 3 ? 14 : 0) << "material " << i << ", channel " << c;
+                }
+            }
+            EXPECT_GT(full[0][0], 60) << "lit";
+            EXPECT_GT(simple[1][1], simple[1][0] + 40) << "it glows green";
+            if (!hazy) EXPECT_EQ(simple[3], (std::array<int, 3>{0, 0, 0})) << "cut out";
+        }
+    }
+    device->waitForIdle();
 }
 
 // KHR_texture_procedurals through uploadMaterial() (standalone materials,
