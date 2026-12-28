@@ -506,6 +506,9 @@ namespace systems::leal::campello_renderer {
             // DirectX: the PBR fragment with haze (setHaze()), a module of its
             // own; the other backends take it as constant 1 (kHaze).
             std::shared_ptr<systems::leal::campello_gpu::ShaderModule> hazeFragmentModule;
+            // DirectX: simple lighting (setSimpleLighting()), without and with haze.
+            std::shared_ptr<systems::leal::campello_gpu::ShaderModule> simpleFragmentModule;
+            std::shared_ptr<systems::leal::campello_gpu::ShaderModule> simpleHazeFragmentModule;
             // Fragment entry point per MeshProgram variant; empty = no
             // separate shader for that variant (the textured one is used).
             std::array<std::string, 3> fragmentEntries;
@@ -622,10 +625,12 @@ namespace systems::leal::campello_renderer {
         // bits, from its uniforms; written by writeMaterialUniform()), and
         // the mask for a slot's draw (plus the debug views when on).
         static constexpr uint32_t kAllMaterialFeatures = 0xFFFFFFFFu;
+        static constexpr uint32_t kSimpleLightingFeature = 1u << 11;
         static uint32_t materialFeaturesOf(const float* slot);
         std::vector<uint32_t> materialSlotFeatures;
         uint32_t drawMaterialFeatures(uint32_t uniformSlot) const;
         bool materialSpecialization = true;
+        bool simpleLighting = false;
         // Vulkan: binds a skinned draw's joint palettes (this frame's and the
         // previous frame's, for G-buffer motion) as set 2. A size of 0 binds
         // the rest of the buffer from the offset. Bind groups are cached per
@@ -1982,6 +1987,17 @@ namespace systems::leal::campello_renderer {
         /// Metal (and Vulkan); a no-op elsewhere.
         void setMaterialSpecialization(bool enabled) { materialSpecialization = enabled; }
         bool getMaterialSpecialization() const { return materialSpecialization; }
+        /// Simple lighting (off by default), for slow graphics cards: rough,
+        /// non-metallic, opaque or alpha-masked materials (by their factors:
+        /// roughness over 0.45, metallic under 0.5) without optional features
+        /// are lit by the sky's diffuse light and the lights only: no normal
+        /// maps, occlusion maps, highlights or reflections, and harder shadow
+        /// edges. Other materials (water, glass, metal), app programs, the
+        /// debug views and frames with ray traced light are drawn as always.
+        /// Needs material specialization on. Metal, Vulkan, DirectX; a no-op
+        /// on WebGPU. The first frame after a change may make pipelines.
+        void setSimpleLighting(bool enabled) { simpleLighting = enabled; }
+        bool getSimpleLighting() const { return simpleLighting; }
         /// A finer shadow map for the part of the view nearest the camera
         /// (two cascades; on by default). Off: one map over the whole scene.
         void setShadowCascades(bool enabled) { shadowCascades = enabled; }

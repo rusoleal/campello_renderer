@@ -299,6 +299,27 @@ float sunShadow(float3 P, float3 N, float3 L) {
     return shadowLookup(shadowMap, shadowViewProj, shadowParams.y, P, N, L, inside);
 }
 
+// One bilinear comparison instead of nine, for simple lighting.
+float shadowLookupFast(Texture2D<float> map, float4x4 M, float texel, float3 P, float3 N, float3 L, out bool inside) {
+    float worldTexel = 2.0 * texel / max(length(float3(M[0][0], M[0][1], M[0][2])), 1e-6);
+    float depthPerWorld = length(float3(M[2][0], M[2][1], M[2][2]));
+    float slope = 1.5 - clamp(dot(N, L), 0.0, 1.0);
+    float4 clip = mul(M, float4(P + N * worldTexel * (0.5 + slope), 1.0));
+    float2 uv = float2(clip.x * 0.5 + 0.5, 0.5 - clip.y * 0.5);
+    inside = all(uv >= 2.0 * texel) && all(uv <= 1.0 - 2.0 * texel);
+    if (!inside) return 1.0;
+    return map.SampleCmpLevelZero(shadowSampler, uv, min(clip.z - depthPerWorld * worldTexel, 1.0));
+}
+float sunShadowFast(float3 P, float3 N, float3 L) {
+    if (shadowParams.x < 0.5) return 1.0;
+    bool inside = false;
+    if (shadowNearParams.x > 0.5) {
+        float lit = shadowLookupFast(shadowMapNear, shadowNearViewProj, shadowParams.y, P, N, L, inside);
+        if (inside) return lit;
+    }
+    return shadowLookupFast(shadowMap, shadowViewProj, shadowParams.y, P, N, L, inside);
+}
+
 // ---------------------------------------------------------------------------
 // Vertex stage
 // ---------------------------------------------------------------------------
@@ -1283,6 +1304,82 @@ float4 pixelMain(PixelIn input, bool isFrontFace : SV_IsFrontFace) : SV_Target {
     // applied above (MASK); only BLEND (2) actually blends by baseColor.a.
     float outAlpha = (alphaMode < 1.5) ? 1.0 : baseColor.a;
     return float4(finalColor, outAlpha);
+}
+
+// Simple lighting (Renderer::setSimpleLighting()): pixelMain for rough
+// dielectrics under the sky and the lights, without normal map, highlights or
+// reflections (default.frag, default.metal). Renderer::materialFeaturesOf()
+// picks the materials; the debug views keep pixelMain. HAZE as there.
+float4 pixelSimple(PixelIn input, bool isFrontFace : SV_IsFrontFace) : SV_Target {
+    float3 faceNormal = cross(ddx(input.worldPos), ddy(input.worldPos));
+    float3 toCamera = cameraPos.xyz - input.worldPos;
+    float3 Ns = input.worldNormal;
+    if (dot(Ns, Ns) < 1e-8) {  // position-only meshes: the flat face normal
+        Ns = length(faceNormal) > 1e-20 ? faceNormal : float3(0.0, 0.0, 1.0);
+        if (dot(Ns, toCamera) < 0.0) Ns = -Ns;
+    }
+    Ns = normalize(Ns);
+    float2 texcoord0 = input.uv0;
+    if (worldMapping > 0.0) {
+        float3 Tw, Bw;
+        worldMappingFrame(input.worldPos, Ns, worldMapping, worldMappingUp > 0.5, texcoord0, Tw, Bw);
+    }
+    float2 baseColorUV = uvTransformRow0.w > 0.5 ? applyUvTransform(texcoord0, uvTransformRow0, uvTransformRow1)
+                                                 : selectUV(texcoord0, input.uv1, texCoord1Mask, kUV1BaseColor);
+    float4 baseSample = baseColorTexture.Sample(baseColorSampler, baseColorUV);
+    if (worldMapping > 0.0 && macroVariation > 0.0) {
+        float4 second = baseColorTexture.Sample(baseColorSampler, macroSecondUV(baseColorUV));
+        baseSample = lerp(baseSample, second, macroBlend(baseColorUV));
+        baseSample.rgb *= macroTint(baseColorUV, macroVariation);
+    }
+    float4 baseColor = baseSample * baseColorFactor * input.color0;
+    float3 glow = emissiveFactor.xyz;
+    if (hasEmissiveTexture > 0.5) {
+        glow *= emissiveTexture.Sample(emissiveSampler, textureUV(texcoord0, input.uv1, texCoord1Mask, kUV1Emissive,
+                                                                 emissiveUvTransformRow0, emissiveUvTransformRow1)).rgb;
+    }
+
+    // Below the samples (see pixelMain): clip planes, section caps, alpha mask.
+    for (uint ci = 0u; ci < clipInfo.x; ++ci) {
+        if (dot(clipPlanes[ci].xyz, input.worldPos) + clipPlanes[ci].w < 0.0) discard;
+    }
+    if (clipInfo.y != 0u && !isFrontFace && doubleSided < 0.5) return float4(capColor.rgb, 1.0);
+    if (alphaMode > 0.5 && baseColor.a < alphaCutoff) discard;
+
+    // Back faces are lit as front faces (as in pixelMain).
+    if (dot(Ns, toCamera) < 0.0 && dot(Ns, faceNormal) * dot(faceNormal, toCamera) <= 0.0) Ns = -Ns;
+    // The 0.03: the sky's share of a rough surface's reflection.
+    float3 lit = iblEnabled > 0.5
+        ? (baseColor.rgb + 0.03) * irradianceMap.SampleLevel(environmentSampler, Ns, 0.0).rgb * environmentIntensity
+        : baseColor.rgb * 0.25;
+    for (uint i = 0u; i < lightCount && i < 8u; i++) {
+        Light light = lights[i];
+        float3 L = light.position.xyz;
+        float strength = light.color.w;
+        if (light.position.w > 0.5) {
+            L -= input.worldPos;
+            float d2 = max(dot(L, L), 0.0001);
+            strength /= d2;
+            if (light.direction.w > 0.0) {
+                float n2 = d2 / (light.direction.w * light.direction.w);
+                float falloff = saturate(1.0 - n2 * n2);
+                strength *= falloff * falloff;
+            }
+        }
+        L = normalize(L);
+        if (light.position.w > 1.5) {
+            strength *= smoothstep(cos(light.spotAngles.y), cos(light.spotAngles.x), dot(-L, normalize(light.direction.xyz)));
+        }
+        float NdotL = dot(Ns, L);
+        if (NdotL <= 0.0 || strength <= 0.0) continue;
+        if (light.spotAngles.z > 0.5) strength *= sunShadowFast(input.worldPos, Ns, L);
+        lit += baseColor.rgb * (NdotL * strength * 0.96 / PI) * light.color.xyz;
+    }
+    lit += glow;
+#if HAZE
+    lit = lerp(lit, hazeColor.rgb, hazeAmount(input.worldPos));
+#endif
+    return float4(linearToSRGBFast(toneMapKhronosPbrNeutral(lit * exp2(viewParams.x))), 1.0);
 }
 
 // ---------------------------------------------------------------------------

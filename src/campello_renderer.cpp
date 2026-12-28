@@ -3652,9 +3652,12 @@ const Renderer::MeshPipelineEntry* Renderer::meshPipeline(
     if (program.fragmentEntries[(size_t)variant].empty()) return nullptr;
     // Only the built-in PBR textured fragment is specialized (on Vulkan the
     // flat variant is that fragment too).
-    if (programHandle != kPbrProgram || variant != MeshProgram::textured || wideLines || !meshRecipe.materialFeatureConstant ||
-        !materialSpecialization) {
+    if (programHandle != kPbrProgram || variant != MeshProgram::textured || wideLines || !materialSpecialization) {
         features = kAllMaterialFeatures;
+    }
+    // DirectX has no specialization, but a fragment shader for simple lighting.
+    if (features != kAllMaterialFeatures && !meshRecipe.materialFeatureConstant) {
+        features = (features & kSimpleLightingFeature) && program.simpleFragmentModule ? kSimpleLightingFeature : kAllMaterialFeatures;
     }
     // The same fragment has the haze.
     if (programHandle != kPbrProgram || variant != MeshProgram::textured || wideLines) haze = false;
@@ -3802,12 +3805,16 @@ const Renderer::MeshPipelineEntry* Renderer::meshPipeline(
     GPU::FragmentDescriptor frag{};
     frag.module     = program.fragmentModule;
     frag.entryPoint = wideLines ? program.wideLineFragment : program.fragmentEntries[(size_t)variant];
-    if (features != kAllMaterialFeatures) {
+    const bool simpleModule = features != kAllMaterialFeatures && !meshRecipe.materialFeatureConstant;  // DirectX
+    if (simpleModule) {
+        frag.module = program.simpleFragmentModule;
+        frag.entryPoint = "pixelSimple";
+    } else if (features != kAllMaterialFeatures) {
         frag.constants = {{0, GPU::ShaderConstantType::uint32, (double)features}};
     }
     if (haze) {
         if (program.hazeFragmentModule) {
-            frag.module = program.hazeFragmentModule;
+            frag.module = simpleModule ? program.simpleHazeFragmentModule : program.hazeFragmentModule;
         } else {
             frag.constants.push_back({1, GPU::ShaderConstantType::uint32, 1.0});  // kHaze
         }
@@ -6527,6 +6534,12 @@ void Renderer::createDefaultPipelines(systems::leal::campello_gpu::PixelFormat c
         programs[kPbrProgram].fragmentModule = pixelModule;
         programs[kPbrProgram].hazeFragmentModule =
             device->createShaderModule(kDefaultDirectXHazePixelShader, kDefaultDirectXHazePixelShaderSize);
+        programs[kPbrProgram].simpleHazeFragmentModule =
+            device->createShaderModule(kDefaultDirectXSimpleHazePixelShader, kDefaultDirectXSimpleHazePixelShaderSize);
+        if (programs[kPbrProgram].simpleHazeFragmentModule) {
+            programs[kPbrProgram].simpleFragmentModule =
+                device->createShaderModule(kDefaultDirectXSimplePixelShader, kDefaultDirectXSimplePixelShaderSize);
+        }
         programs[kPbrProgram].fragmentEntries = {"", "pixelMain", ""};
         meshRecipe.supportsBlend = false;
         // The G-buffer (renderGBuffer()): gbufferVertex (vertexMain's reads
@@ -10739,6 +10752,10 @@ uint32_t Renderer::materialFeaturesOf(const float* slot) {
     if (slot[77] != 0.0f) features |= 1u << 5;  // anisotropy (its texture scales the strength)
     if (slot[81] != 0.0f) features |= 1u << 6;  // world mapping
     if (slot[17] > 0.5f) features |= 1u << 7;   // unlit
+    if (slot[15] > 0.5f && slot[15] < 1.5f) features |= 1u << 9;  // alphaMode MASK
+    // Rough, not metallic, opaque or masked, with no feature but world mapping:
+    // can take simple lighting (drawMaterialFeatures() clears it while it's off).
+    if (slot[15] < 1.5f && slot[13] > 0.45f && slot[12] < 0.5f && !(features & 0xbfu)) features |= kSimpleLightingFeature;
     return features;
 }
 
@@ -10746,6 +10763,11 @@ uint32_t Renderer::drawMaterialFeatures(uint32_t uniformSlot) const {
     if (!materialSpecialization || uniformSlot >= materialSlotFeatures.size()) return kAllMaterialFeatures;
     uint32_t features = materialSlotFeatures[uniformSlot];
     if (viewMode != ViewMode::normal) features |= 1u << 8;  // the debug views
+    if (clippingActive()) features |= 1u << 10;
+    // Simple lighting has no debug views, and doesn't read the ray traced light.
+    if (!simpleLighting || viewMode != ViewMode::normal || reflections || indirectDiffuse || directLighting) {
+        features &= ~kSimpleLightingFeature;
+    }
     return features;
 }
 

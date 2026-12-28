@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.55.0] - 2026-12-28
+
+### Added
+- **Simple lighting, for slow graphics cards.** `Renderer::setSimpleLighting()`: rough, non-metallic, opaque or alpha-masked materials without optional features are lit by the sky's diffuse light and the lights only: no normal or occlusion maps, highlights or reflections, and harder shadow edges (one filtered comparison instead of nine). Water, glass, metal, app programs, the debug views and frames with ray traced light are drawn as always. Off by default: pictures are the same as before. Metal, Vulkan and DirectX; a no-op on WebGPU. It needs material specialization (on by default); the first frame after a change makes its pipelines. On DirectX they use a pixel shader of their own.
+- `campello_renderer_bench --simple`.
+- Test: `OffscreenRenderTest.SimpleLightingChangesOnlyRoughDielectricsAndLittle`; `SunCastsShadowsOnOpaqueGeometry` runs with it too.
+
+### Changed
+- **Metal, Vulkan: the built-in material can only discard pixels in the pipelines that need it** (alpha masks, clip planes), so a tile-based GPU can skip opaque surfaces hidden by others. Pictures are the same. The first frame with clip planes now makes pipelines for the materials in view.
+- **campello_gpu 0.48.2** (was 0.48.1): on Vulkan, off-screen work submitted with the caller's own fence no longer has its descriptor sets reused while the GPU still runs it.
+
 ## [0.54.2] - 2026-12-28
 
 ### Fixed
