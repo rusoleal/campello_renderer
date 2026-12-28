@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.54.2] - 2026-12-28
+
+### Fixed
+- **FXAA with a render scale leaves no specks.** Its pass ran once per output pixel over the smaller frame: neighbours inside one scene pixel decided differently, which left single-pixel specks on thin slanted lines. The reduced frame is now smoothed at its own size and scaled up by a second pass. Uses one more texture of the reduced size per frame in flight. At full scale nothing changes. All backends.
+- Test: `OffscreenRenderTest.FxaaLeavesNoSpecksInAScaledFrame`.
+
 ## [0.54.1] - 2026-12-27
 
 ### Fixed

@@ -875,6 +875,11 @@ namespace systems::leal::campello_renderer {
         std::shared_ptr<systems::leal::campello_gpu::Sampler>          fxaaSampler;
         std::shared_ptr<systems::leal::campello_gpu::Buffer>           fxaaUniformBuffer[kMaxFramesInFlight];
         std::shared_ptr<systems::leal::campello_gpu::BindGroup>        fxaaBindGroup[kMaxFramesInFlight];
+        // The smoothed frame before it's scaled up (FXAA with a render scale).
+        std::shared_ptr<systems::leal::campello_gpu::Texture>          fxaaTexture[kMaxFramesInFlight];
+        std::shared_ptr<systems::leal::campello_gpu::TextureView>      fxaaView[kMaxFramesInFlight];
+        std::shared_ptr<systems::leal::campello_gpu::BindGroup>        fxaaScaleBindGroup[kMaxFramesInFlight];
+        systems::leal::campello_gpu::PixelFormat                       fxaaTextureFormat[kMaxFramesInFlight]{};
         std::shared_ptr<systems::leal::campello_gpu::BindGroup>        downsampleBindGroup[kMaxFramesInFlight];
 
         // Screen-space refraction resources — per-frame-in-flight for the same reason
@@ -1847,8 +1852,8 @@ namespace systems::leal::campello_renderer {
         size_t meshPipelineCount() const { return meshPipelineCache.size(); }
 
         /// FXAA: smooths edges in a pass over the finished frame. With a render
-        /// scale (setRenderScale()) the same pass scales the frame up. Not used
-        /// with TAA or SSAA. Default off.
+        /// scale (setRenderScale()) the reduced frame is smoothed, then scaled up
+        /// by a second pass. Not used with TAA or SSAA. Default off.
         void setFxaaEnabled(bool enabled);
         /// Temporal anti-aliasing (render(RenderScene, view), where
         /// supportsGBuffer()): each frame's projection is jittered by a
@@ -1943,7 +1948,7 @@ namespace systems::leal::campello_renderer {
         /// scaled up to the output: with setTemporalAntiAliasing() on, by
         /// the temporal upscaler (the frames' jittered samples accumulated at
         /// the output size along the motion vectors: detail close to native
-        /// resolution after a few frames), else bilinearly (through FXAA when it's on). Ignored while
+        /// resolution after a few frames), else bilinearly (after FXAA when it's on). Ignored while
         /// SSAA is on (setSsaaScale() > 1).
         void setRenderScale(float scale);
         float getRenderScale() const { return renderScale; }
@@ -2083,6 +2088,8 @@ namespace systems::leal::campello_renderer {
         // slot: they reference the scene color textures, so they must be
         // rebuilt whenever those textures are recreated or released.
         void invalidatePostProcessBindGroups();
+        void drawFxaa(const std::shared_ptr<systems::leal::campello_gpu::CommandEncoder> &encoder,
+                      const std::shared_ptr<systems::leal::campello_gpu::TextureView> &colorView);
         // Size of the target the scene passes render into: the output size,
         // or the output size times ssaaScale when SSAA is active (the scene
         // is then rendered into a scaled intermediate texture and
