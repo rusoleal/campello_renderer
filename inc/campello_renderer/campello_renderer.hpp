@@ -1337,11 +1337,6 @@ namespace systems::leal::campello_renderer {
         void writeMaterialUniform(uint64_t offset, const float* slot);
         double gpuFrameTimeMs = 0.0;  // latest completed render() command buffer
         double gbufferGpuTimeMs = 0.0;  // latest completed renderGBuffer() command buffer
-        // Web: getGPUExecutionTime() would block (yield) until the timestamp
-        // readback resolves, so render() asks asynchronously and the result
-        // lands here; shared so a late callback outlives the Renderer safely.
-        std::shared_ptr<std::atomic<double>> gpuFrameTimeAsyncMs =
-            std::make_shared<std::atomic<double>>(0.0);
         OpaqueOrder opaqueOrder = OpaqueOrder::byState;
         bool viewCulling = true;
         bool defaultLightEnabled = true;
