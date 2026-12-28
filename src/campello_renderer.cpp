@@ -7114,10 +7114,96 @@ void Renderer::ensureDepthTexture() {
     }
 }
 
+// FXAA over the finished frame, into colorView. When the scene is drawn smaller
+// (setRenderScale()), at that size and scaled up afterwards: once per output
+// pixel, neighbours inside one scene pixel decide differently and leave specks.
+void Renderer::drawFxaa(const std::shared_ptr<systems::leal::campello_gpu::CommandEncoder> &encoder,
+                        const std::shared_ptr<systems::leal::campello_gpu::TextureView> &colorView) {
+    namespace GPU = systems::leal::campello_gpu;
+    using TU = GPU::TextureUsage;
+    const uint32_t f = currentFrameIndex;
+    const uint32_t width = sceneTargetWidth(), height = sceneTargetHeight();
+    bool scaled = (width != renderWidth || height != renderHeight) && pipelineDownsample && downsampleBindGroupLayout;
+    if (!scaled) {
+        fxaaScaleBindGroup[f] = nullptr;
+        fxaaView[f] = nullptr;
+        fxaaTexture[f] = nullptr;
+    } else if (!fxaaTexture[f] || fxaaTexture[f]->getWidth() != width || fxaaTexture[f]->getHeight() != height ||
+               fxaaTextureFormat[f] != cachedColorFormat) {
+        fxaaScaleBindGroup[f] = nullptr;
+        fxaaView[f] = nullptr;
+        fxaaTextureFormat[f] = cachedColorFormat;
+        fxaaTexture[f] = device->createTexture(GPU::TextureType::tt2d, cachedColorFormat, width, height, 1, 1, 1,
+                                               (TU)(uint32_t(TU::renderTarget) | uint32_t(TU::textureBinding)));
+        if (fxaaTexture[f]) {
+            fxaaView[f] = fxaaTexture[f]->createView(cachedColorFormat, 1, GPU::Aspect::all, 0, 0, GPU::TextureType::tt2d);
+        }
+    }
+    // Bind groups: persistent=true — see skyboxBindGroup's creation site for why a
+    // cached-and-reused-across-frames bind group must not be allocated from the
+    // per-frame-ring descriptor pool.
+    if (scaled && fxaaView[f] && !fxaaScaleBindGroup[f]) {
+        GPU::BindGroupDescriptor desc{};
+        desc.layout = downsampleBindGroupLayout;
+        desc.entries = {{0, fxaaTexture[f]}, {1, fxaaSampler}};
+        fxaaScaleBindGroup[f] = device->createBindGroup(desc, /*persistent=*/true);
+    }
+    // Out of memory: smooth and scale in one pass.
+    if (!fxaaView[f] || !fxaaScaleBindGroup[f]) scaled = false;
+
+    if (!fxaaUniformBuffer[f]) fxaaUniformBuffer[f] = device->createBuffer(16, GPU::BufferUsage::uniform);
+    if (fxaaUniformBuffer[f]) {
+        float fxaaData[4] = {1.0f / (float)width, 1.0f / (float)height, 0.0f, 0.0f};
+        fxaaUniformBuffer[f]->upload(0, 16, fxaaData);
+    }
+    if (!fxaaBindGroup[f]) {
+        GPU::BindGroupDescriptor desc{};
+        desc.layout = fxaaBindGroupLayout;
+        desc.entries = {
+            {0, sceneColorTexture[f]},
+            {1, fxaaSampler},
+            {2, GPU::BufferBinding{fxaaUniformBuffer[f], 0, 16}},
+        };
+        fxaaBindGroup[f] = device->createBindGroup(desc, /*persistent=*/true);
+    }
+
+    auto fullscreen = [&](const std::shared_ptr<GPU::TextureView> &target, uint32_t w, uint32_t h,
+                          const std::shared_ptr<GPU::RenderPipeline> &pipeline, const std::shared_ptr<GPU::BindGroup> &bindGroup) {
+        GPU::ColorAttachment ca{};
+        ca.view          = target;
+        ca.clearValue[0] = 0.0f;
+        ca.clearValue[1] = 0.0f;
+        ca.clearValue[2] = 0.0f;
+        ca.clearValue[3] = 1.0f;
+        ca.loadOp        = GPU::LoadOp::clear;
+        ca.storeOp       = GPU::StoreOp::store;
+        ca.depthSlice    = 0;
+        GPU::BeginRenderPassDescriptor desc{};
+        desc.colorAttachments = {ca};
+        auto pass = encoder->beginRenderPass(desc);
+        if (!pass) return;
+        if (w > 0 && h > 0) {
+            pass->setViewport(0.0f, 0.0f, (float)w, (float)h, 0.0f, 1.0f);
+            pass->setScissorRect(0.0f, 0.0f, (float)w, (float)h);
+        }
+        pass->setPipeline(pipeline);
+        pass->setBindGroup(0, bindGroup);
+        pass->draw(3);
+        pass->end();
+    };
+    if (scaled) {
+        fullscreen(fxaaView[f], width, height, pipelineFxaa, fxaaBindGroup[f]);
+        fullscreen(colorView, renderWidth, renderHeight, pipelineDownsample, fxaaScaleBindGroup[f]);
+    } else {
+        fullscreen(colorView, renderWidth, renderHeight, pipelineFxaa, fxaaBindGroup[f]);
+    }
+}
+
 void Renderer::invalidatePostProcessBindGroups() {
     for (uint32_t f = 0; f < kMaxFramesInFlight; ++f) {
         fxaaBindGroup[f] = nullptr;
         downsampleBindGroup[f] = nullptr;
+        fxaaScaleBindGroup[f] = nullptr;  // (drawFxaa() replaces its texture, once the slot's last frame is done)
     }
 }
 
@@ -8574,55 +8660,7 @@ void Renderer::renderToTarget(
     // ------------------------------------------------------------------
     // 6. FXAA post-process pass (when enabled).
     // ------------------------------------------------------------------
-    if (useFxaa) {
-        if (!fxaaUniformBuffer[currentFrameIndex]) {
-            fxaaUniformBuffer[currentFrameIndex] = device->createBuffer(16, GPU::BufferUsage::uniform);
-        }
-        if (fxaaUniformBuffer[currentFrameIndex]) {
-            float fxaaData[4] = {
-                1.0f / (float)renderWidth,
-                1.0f / (float)renderHeight,
-                0.0f, 0.0f
-            };
-            fxaaUniformBuffer[currentFrameIndex]->upload(0, 16, fxaaData);
-        }
-
-        if (!fxaaBindGroup[currentFrameIndex] && fxaaBindGroupLayout) {
-            GPU::BindGroupDescriptor fDesc{};
-            fDesc.layout = fxaaBindGroupLayout;
-            fDesc.entries = {
-                {0, sceneColorTexture[currentFrameIndex]},
-                {1, fxaaSampler},
-                {2, GPU::BufferBinding{fxaaUniformBuffer[currentFrameIndex], 0, 16}},
-            };
-            // persistent=true — see skyboxBindGroup's creation site for why a
-            // cached-and-reused-across-frames bind group must not be
-            // allocated from the per-frame-ring descriptor pool.
-            fxaaBindGroup[currentFrameIndex] = device->createBindGroup(fDesc, /*persistent=*/true);
-        }
-
-        GPU::ColorAttachment fxaaCa{};
-        fxaaCa.view          = colorView;
-        fxaaCa.clearValue[0] = 0.0f;
-        fxaaCa.clearValue[1] = 0.0f;
-        fxaaCa.clearValue[2] = 0.0f;
-        fxaaCa.clearValue[3] = 1.0f;
-        fxaaCa.loadOp        = GPU::LoadOp::clear;
-        fxaaCa.storeOp       = GPU::StoreOp::store;
-        fxaaCa.depthSlice    = 0;
-
-        GPU::BeginRenderPassDescriptor fxaaRpDesc{};
-        fxaaRpDesc.colorAttachments = { fxaaCa };
-
-        auto fxaaRpe = encoder->beginRenderPass(fxaaRpDesc);
-        if (fxaaRpe) {
-            setupOutputViewport(fxaaRpe);
-            fxaaRpe->setPipeline(pipelineFxaa);
-            fxaaRpe->setBindGroup(0, fxaaBindGroup[currentFrameIndex]);
-            fxaaRpe->draw(3);
-            fxaaRpe->end();
-        }
-    }
+    if (useFxaa) drawFxaa(encoder, colorView);
 
     if (overlayCallback) overlayCallback(encoder, colorView, currentFrameIndex);
 
@@ -10173,6 +10211,14 @@ float Renderer::getEnvironmentIntensity() const {
 void Renderer::setFxaaEnabled(bool enabled) {
     fxaaEnabled = enabled;
     ensureSceneColorTexture();
+    if (!fxaaEnabled && (fxaaTexture[0] || fxaaTexture[1] || fxaaTexture[2])) {
+        device->waitForIdle();  // as resize(): a frame may still use them
+        for (uint32_t f = 0; f < kMaxFramesInFlight; ++f) {
+            fxaaScaleBindGroup[f] = nullptr;
+            fxaaView[f] = nullptr;
+            fxaaTexture[f] = nullptr;
+        }
+    }
     if (!fxaaEnabled && ssaaScale <= 1.0f) {
         for (uint32_t f = 0; f < kMaxFramesInFlight; ++f) {
             sceneColorTexture[f] = nullptr;
@@ -12245,7 +12291,7 @@ void Renderer::render(const RenderScene& scene,
                         gbufferTargets.motion;
     bool useSsaa = !activeProgramPass && !useTaa && (sceneTargetWidth() != renderWidth || sceneTargetHeight() != renderHeight) &&
                    pipelineDownsample && downsampleBindGroupLayout && sceneColorView[currentFrameIndex] &&
-                   // With a render scale, FXAA's pass smooths and scales up in one.
+                   // With a render scale, drawFxaa() scales up after smoothing.
                    !(fxaaEnabled && ssaaScale <= 1.0f && pipelineFxaa && fxaaBindGroupLayout);
     bool useFxaa = !activeProgramPass && fxaaEnabled && !useSsaa && !useTaa && pipelineFxaa && fxaaBindGroupLayout && sceneColorView[currentFrameIndex];
     bool useIntermediate = useSsaa || useFxaa || useTaa;
@@ -12806,58 +12852,7 @@ void Renderer::render(const RenderScene& scene,
     // ------------------------------------------------------------------
     // FXAA post-process pass (when enabled).
     // ------------------------------------------------------------------
-    if (useFxaa) {
-        if (!fxaaUniformBuffer[currentFrameIndex]) {
-            fxaaUniformBuffer[currentFrameIndex] = device->createBuffer(16, GPU::BufferUsage::uniform);
-        }
-        if (fxaaUniformBuffer[currentFrameIndex]) {
-            float fxaaData[4] = {
-                1.0f / (float)sceneTargetWidth(),
-                1.0f / (float)sceneTargetHeight(),
-                0.0f, 0.0f
-            };
-            fxaaUniformBuffer[currentFrameIndex]->upload(0, 16, fxaaData);
-        }
-
-        if (!fxaaBindGroup[currentFrameIndex] && fxaaBindGroupLayout) {
-            GPU::BindGroupDescriptor fDesc{};
-            fDesc.layout = fxaaBindGroupLayout;
-            fDesc.entries = {
-                {0, sceneColorTexture[currentFrameIndex]},
-                {1, fxaaSampler},
-                {2, GPU::BufferBinding{fxaaUniformBuffer[currentFrameIndex], 0, 16}},
-            };
-            // persistent=true — see skyboxBindGroup's creation site for why a
-            // cached-and-reused-across-frames bind group must not be
-            // allocated from the per-frame-ring descriptor pool.
-            fxaaBindGroup[currentFrameIndex] = device->createBindGroup(fDesc, /*persistent=*/true);
-        }
-
-        GPU::ColorAttachment fxaaCa{};
-        fxaaCa.view          = colorView;
-        fxaaCa.clearValue[0] = 0.0f;
-        fxaaCa.clearValue[1] = 0.0f;
-        fxaaCa.clearValue[2] = 0.0f;
-        fxaaCa.clearValue[3] = 1.0f;
-        fxaaCa.loadOp        = GPU::LoadOp::clear;
-        fxaaCa.storeOp       = GPU::StoreOp::store;
-        fxaaCa.depthSlice    = 0;
-
-        GPU::BeginRenderPassDescriptor fxaaRpDesc{};
-        fxaaRpDesc.colorAttachments = { fxaaCa };
-
-        auto fxaaRpe = encoder->beginRenderPass(fxaaRpDesc);
-        if (fxaaRpe) {
-            if (renderWidth > 0 && renderHeight > 0) {
-                fxaaRpe->setViewport(0.0f, 0.0f, (float)renderWidth, (float)renderHeight, 0.0f, 1.0f);
-                fxaaRpe->setScissorRect(0.0f, 0.0f, (float)renderWidth, (float)renderHeight);
-            }
-            fxaaRpe->setPipeline(pipelineFxaa);
-            fxaaRpe->setBindGroup(0, fxaaBindGroup[currentFrameIndex]);
-            fxaaRpe->draw(3);
-            fxaaRpe->end();
-        }
-    }
+    if (useFxaa) drawFxaa(encoder, colorView);
 
     // ------------------------------------------------------------------
     // TAA resolve (when enabled): the frame and the reprojected history into

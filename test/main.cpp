@@ -140,7 +140,7 @@ static const char *kGltfWithBasisuTexture = R"({
 // ---------------------------------------------------------------------------
 
 TEST(VersionTest, ReturnsExpectedVersion) {
-    EXPECT_EQ(systems::leal::campello_renderer::getVersion(), "0.54.1");
+    EXPECT_EQ(systems::leal::campello_renderer::getVersion(), "0.54.2");
 }
 
 TEST(VersionTest, VersionIsNonEmpty) {
@@ -6369,8 +6369,8 @@ TEST_F(OffscreenRenderTest, MetalFxUpscalingRecoversDetail) {
     temporalUpscalingRecoversDetail(Upscaler::metalFX);
 }
 
-// FXAA with a render scale (no TAA): its pass smooths the reduced frame and
-// scales it up. The picture still fills the output (not a corner of it), and
+// FXAA with a render scale (no TAA): it smooths the reduced frame, which is
+// then scaled up. The picture still fills the output (not a corner of it), and
 // its edges differ from the plain bilinear scale up.
 TEST_F(OffscreenRenderTest, FxaaSmoothsAScaledFrame) {
     if (!device) GTEST_SKIP() << "No GPU device available";
@@ -6443,6 +6443,89 @@ TEST_F(OffscreenRenderTest, FxaaSmoothsAScaledFrame) {
     EXPECT_NEAR(b[1], a[1], 1.0);
     EXPECT_NEAR(b[2], a[2], 1.0);
     EXPECT_GT(changed, 10) << "FXAA runs below full scale";
+}
+
+// FXAA with a render scale smooths the reduced frame before scaling it up: once
+// per output pixel, neighbours decided differently and left specks on thin lines.
+TEST_F(OffscreenRenderTest, FxaaLeavesNoSpecksInAScaledFrame) {
+    if (!device) GTEST_SKIP() << "No GPU device available";
+    namespace GPU = systems::leal::campello_gpu;
+    constexpr int kSize = 256;
+    auto sceneAsset = GLTF::loadGLTF(kGltfTriangleWithData, kNoOpLoader);
+    ASSERT_NE(sceneAsset, nullptr);
+    renderer->setAsset(sceneAsset);
+    renderer->resize(kSize, kSize);
+    renderer->createDefaultPipelines(GPU::PixelFormat::rgba8unorm);
+    renderer->setSkyboxEnabled(false);
+    renderer->setClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    namespace VM = systems::leal::vector_math;
+    auto materials = GLTF::loadGLTF(R"({"asset": {"version": "2.0"}, "extensionsUsed": ["KHR_materials_unlit"],
+        "materials": [{"pbrMetallicRoughness": {"baseColorFactor": [1, 1, 1, 1]}, "extensions": {"KHR_materials_unlit": {}}}]})",
+                                    kNoOpLoader);
+    GpuMaterial* white = renderer->uploadMaterial((*materials->materials)[0], *materials);
+    white->doubleSided = true;
+    // Thin lines, a little over one pixel of the reduced frame wide, at different angles.
+    std::vector<float> positions;
+    std::vector<uint32_t> indices;
+    for (int k = 0; k < 9; ++k) {
+        const float angle = 0.12f + 0.17f * float(k), y = -0.72f + 0.18f * float(k), w = 0.009f;
+        const float dx = std::cos(angle), dy = std::sin(angle);
+        const uint32_t first = uint32_t(positions.size() / 3);
+        for (const auto& c : {std::array<float, 2>{-1, -1}, {1, -1}, {1, 1}, {-1, 1}}) {
+            positions.insert(positions.end(), {c[0] * 0.6f * dx - c[1] * w * dy, y * 0.6f + c[0] * 0.6f * dy + c[1] * w * dx, 0.0f});
+        }
+        for (uint32_t c : {0u, 1u, 2u, 0u, 2u, 3u}) indices.push_back(first + c);
+    }
+    GpuMesh lines;
+    lines.vertexBuffers[Renderer::VERTEX_SLOT_POSITION] =
+        device->createBuffer(positions.size() * 4, GPU::BufferUsage::vertex, positions.data());
+    lines.indexBuffer = device->createBuffer(indices.size() * 4, GPU::BufferUsage::index, indices.data());
+    lines.indexCount = uint32_t(indices.size());
+    lines.indexFormat = GPU::IndexFormat::uint32;
+    lines.vertexCount = uint32_t(positions.size() / 3);
+    lines.layout = &VertexLayout::positionOnly();
+    lines.setBoundsFromPositions(positions.data(), positions.size() / 3);
+    RenderScene scene;
+    scene.camera.view = VM::Matrix4<double>::lookAt(VM::Vector3<double>(0.0, 0.0, 2.5), VM::Vector3<double>(0.0, 0.0, 0.0),
+                                                    VM::Vector3<double>(0.0, 1.0, 0.0));
+    scene.camera.projection = VM::Matrix4<double>::perspective(40.0 * 3.14159265358979323846 / 180.0, 1.0, 0.1, 100.0);
+    scene.camera.position = VM::Vector3<double>(0.0, 0.0, 2.5);
+    DrawCall draw;
+    draw.mesh = &lines;
+    draw.material = white;
+    draw.worldTransform = VM::Matrix4<double>::identity();
+    scene.opaque.push_back(draw);
+    auto tex = makeOffscreenTexture(kSize, kSize);
+    auto view = tex->createView(GPU::PixelFormat::rgba8unorm, 1);
+    renderer->setRenderScale(0.5f);
+    auto drawFrame = [&](bool fxaa) {
+        renderer->setFxaaEnabled(fxaa);
+        renderer->render(scene, view);
+        return readBackPixels(tex);
+    };
+    const auto plain = drawFrame(false);
+    const auto smooth = drawFrame(true);
+    renderer->setFxaaEnabled(false);
+    renderer->setRenderScale(1.0f);
+    white->doubleSided = false;
+    // Pixels brighter or darker than all four neighbours.
+    auto specks = [&](const std::vector<uint8_t>& pixels) {
+        int count = 0;
+        for (int y = 1; y < kSize - 1; ++y) {
+            for (int x = 1; x < kSize - 1; ++x) {
+                auto at = [&](int px, int py) { return int(pixels[size_t(py * kSize + px) * 4]); };
+                const int c = at(x, y), l = at(x - 1, y), r = at(x + 1, y), u = at(x, y - 1), d = at(x, y + 1);
+                if (c > std::max({l, r, u, d}) + 12 || c < std::min({l, r, u, d}) - 12) ++count;
+            }
+        }
+        return count;
+    };
+    int changed = 0;
+    for (size_t i = 0; i < plain.size(); i += 4) changed += std::abs(int(plain[i]) - int(smooth[i])) > 8;
+    const int before = specks(plain), after = specks(smooth);
+    std::printf("[Fxaa] thin lines at half scale: %d specks without FXAA, %d with, %d pixels smoothed\n", before, after, changed);
+    EXPECT_GT(changed, 500) << "FXAA runs below full scale";
+    EXPECT_LE(after, before + 5) << "single pixels that differ from all their neighbours";
 }
 
 // Upscaler::metalFX where it isn't supported, or at a ratio MetalFX
