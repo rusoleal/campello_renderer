@@ -8297,7 +8297,7 @@ TEST_F(OffscreenRenderTest, PathTracerTracesASampleInBandsWithinTheBudget) {
     EXPECT_EQ(rmsError(reference, banded), 0.0) << "nothing of the old view's band stays";
 
     // A budget that holds whole samples again: one render() a sample (or more).
-    tracer.setFrameBudget(1000.0);
+    tracer.setFrameBudget(1e6);  // ms: also on a processor (CI for the web), where a sample takes seconds
     const uint32_t before = tracer.sampleCount();
     ASSERT_TRUE(tracer.render(sky.scene, *renderer, S, S));
     EXPECT_GT(tracer.sampleCount(), before);
