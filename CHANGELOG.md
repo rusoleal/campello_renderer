@@ -1,5 +1,13 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+- **WebGPU: FXAA works** (`setFxaaEnabled()`). It had no shader for the web, so it did nothing there.
+
+### Added
+- **CI for the web**: builds the library and its tests with Emscripten, checks the shaders and runs the tests in headless Chrome.
+
 ## [0.56.0] - 2026-12-29
 
 ### Changed
