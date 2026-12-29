@@ -7,6 +7,8 @@
 <body>
     <script>
         var Module = {
+            // run_web_tests.sh puts CAMPELLO_WEB_TEST_FILTER here.
+            arguments: ["--gtest_filter=*"],
             print: function (text) { console.log(text); },
             printErr: function (text) { console.error(text); },
         };

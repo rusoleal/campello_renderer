@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.5.0 FATAL_ERROR)
 set(CMAKE_POLICY_DEFAULT_CMP0077 NEW)
 
 include(${CMAKE_CURRENT_LIST_DIR}/../cmake/CampelloRendererDeps.cmake)
-set(CAMPELLO_RENDERER_GLTF_VERSION 0.14.0)
+set(CAMPELLO_RENDERER_GLTF_VERSION 0.14.1)
 
 # Skip if gltf target is already defined (e.g., by parent project)
 if(TARGET gltf OR TARGET gltf::gltf)

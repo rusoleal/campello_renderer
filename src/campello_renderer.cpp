@@ -1235,6 +1235,13 @@ void Renderer::ensureFallbackBuffer(std::shared_ptr<systems::leal::campello_gpu:
 void Renderer::ensureBindGroupLayout() {
     namespace GPU = systems::leal::campello_gpu;
     if (bindGroupLayout) return;
+#if defined(__EMSCRIPTEN__)
+    // Only Metal's drawing binds the layout below, and its 21 textures are more
+    // than the 16 many WebGPU devices allow: an error in every app there.
+    ensureVulkanPbrBindGroupLayouts();
+    bindGroupLayout = vulkanMaterialBindGroupLayout;
+    return;
+#endif
 
     GPU::BindGroupLayoutDescriptor bglDesc{};
 
@@ -5879,8 +5886,7 @@ void Renderer::createDefaultPipelines(systems::leal::campello_gpu::PixelFormat c
         colorFormat);
 #endif
 
-#if !defined(__EMSCRIPTEN__)  // FXAA and the Vulkan downsample (WebGPU's is below)
-    // --- FXAA post-process pipeline (Vulkan) ---
+    // --- FXAA post-process pipeline (Vulkan, WebGPU) ---
     {
         if (!fxaaBindGroupLayout) {
             GPU::BindGroupLayoutDescriptor fglDesc{};
@@ -5912,12 +5918,19 @@ void Renderer::createDefaultPipelines(systems::leal::campello_gpu::PixelFormat c
             fxaaBindGroupLayout = device->createBindGroupLayout(fglDesc);
         }
 
+#if defined(__EMSCRIPTEN__)
+        auto fxaaVertModule = device->createShaderModule(kFxaaWebGpuShader);
+        auto fxaaFragModule = fxaaVertModule;
+        const char *fxaaVertEntry = "vs_fxaa", *fxaaFragEntry = "fs_fxaa";
+#else
         auto fxaaVertModule = device->createShaderModule(kDefaultVulkanFxaaVertShader, kDefaultVulkanFxaaVertShaderSize);
         auto fxaaFragModule = device->createShaderModule(kDefaultVulkanFxaaFragShader, kDefaultVulkanFxaaFragShaderSize);
+        const char *fxaaVertEntry = "main", *fxaaFragEntry = "main";
+#endif
         if (fxaaVertModule && fxaaFragModule) {
             GPU::RenderPipelineDescriptor fxaaDesc{};
             fxaaDesc.vertex.module = fxaaVertModule;
-            fxaaDesc.vertex.entryPoint = "main";
+            fxaaDesc.vertex.entryPoint = fxaaVertEntry;
 
             fxaaDesc.topology = GPU::PrimitiveTopology::triangleList;
             fxaaDesc.cullMode = GPU::CullMode::none;
@@ -5925,7 +5938,7 @@ void Renderer::createDefaultPipelines(systems::leal::campello_gpu::PixelFormat c
 
             GPU::FragmentDescriptor fxaaFrag{};
             fxaaFrag.module = fxaaFragModule;
-            fxaaFrag.entryPoint = "main";
+            fxaaFrag.entryPoint = fxaaFragEntry;
             GPU::ColorState fxaaCs{};
             fxaaCs.format = colorFormat;
             fxaaCs.writeMask = GPU::ColorWrite::all;
@@ -5943,6 +5956,7 @@ void Renderer::createDefaultPipelines(systems::leal::campello_gpu::PixelFormat c
         }
     }
 
+#if !defined(__EMSCRIPTEN__)  // WebGPU's downsample is below
     // --- Downsample pipeline (Vulkan) ---
     {
         if (!downsampleBindGroupLayout) {
