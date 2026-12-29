@@ -1,5 +1,10 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+- **campello_gpu 1.1.0** (was 1.0.0), the version campello_widgets uses, so an app with both builds one campello_gpu. It adds advanced blend operations on Vulkan (`Feature::advancedBlendOperations`); nothing here changes. See campello_gpu's changelog.
+
 ## [0.56.1] - 2026-12-29
 
 ### Fixed
