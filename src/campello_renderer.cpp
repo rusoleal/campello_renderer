@@ -967,10 +967,7 @@ static bool uploadTextureDataWithMips(
         encoder->copyBufferToTexture(staging, copies[mip].offset, copies[mip].pitch, texture, mip, 0);
     }
 
-    auto fence = device->createFence();
-    device->submit(encoder->finish(), fence);
-    if (fence) fence->wait();
-
+    device->submit(encoder->finish());
     return true;
 }
 
@@ -985,14 +982,8 @@ Renderer::Renderer(std::shared_ptr<systems::leal::campello_gpu::Device> device) 
     animator = std::make_unique<GltfAnimator>();
 }
 
-// See setAsset()'s waitForIdle() comment for the failure mode this prevents:
-// without draining the GPU first, the member destructors that run right
-// after this body (frameResources' buffers/textures/fences, opaqueSceneTexture,
-// sceneColorTexture, bind groups...) free objects a still-in-flight command
-// buffer may reference. Device::~Device() also calls vkDeviceWaitIdle(), but
-// callers commonly reset() the Renderer before the Device (surface-teardown
-// ordering on Linux/Wayland requires it — see the example app), so that
-// device-level wait runs too late to protect these resources on its own.
+// The GPU is done with the frames when this returns (campello_gpu would destroy
+// their resources safely anyway): apps may tear down the window next.
 Renderer::~Renderer() {
     if (device) device->waitForIdle();
 }
@@ -1144,26 +1135,9 @@ void Renderer::setAsset(std::shared_ptr<systems::leal::gltf::GLTF> asset) {
 }
 
 void Renderer::setAssetImpl(std::shared_ptr<systems::leal::gltf::GLTF> asset) {
-    // Replacing the active asset drops the shared_ptrs to every GPU buffer,
-    // texture, and bind group the previous asset owned (below, and via
-    // setScene() -> allocateGpuResources()), which destroys the underlying
-    // Vulkan objects as soon as their refcount hits zero. render()/
-    // renderToTarget() submits are async by design (frame.fence is only
-    // waited at the top of the *next* renderToTarget() call for that same
-    // frame slot, and callers like the Linux example render on demand, so
-    // many wall-clock frames can pass between waits) -- so without this,
-    // a command buffer still executing on the GPU can reference a buffer or
-    // texture that gets freed out from under it here. That's a GPU-timeline
-    // use-after-free: it doesn't fail where it happens, it corrupts driver/
-    // validation-layer state and shows up later as an unrelated-looking
-    // crash (observed: VUID-vkDestroyQueryPool-queryPool-00793 /
-    // VUID-vkFreeCommandBuffers-pCommandBuffers-00047 "in use" errors on a
-    // completely different command buffer, then a segfault) when an asset
-    // is loaded/reloaded while a frame is in flight, e.g. drag-and-drop.
-    // Draining the GPU here is only a few extra milliseconds on an already
-    // multi-millisecond asset-load path.
-    if (device) device->waitForIdle();
-
+    // Frames the GPU still draws may use the previous asset's buffers, textures
+    // and bind groups: campello_gpu destroys them once it's done, so there is
+    // nothing to wait for here.
     this->asset = asset;
     activeVariant = -1;
     if (asset == nullptr) {
@@ -2344,9 +2318,7 @@ void Renderer::setScene(uint32_t index) {
             for (auto &tex : texturesNeedingMips) {
                 mipEncoder->generateMipmaps(tex);
             }
-            auto fence = device->createFence();
-            device->submit(mipEncoder->finish(), fence);
-            if (fence) fence->wait();
+            device->submit(mipEncoder->finish());
         }
     }
 
@@ -2568,9 +2540,7 @@ void Renderer::setScene(uint32_t index) {
                     for (int i = 0; i < 6; ++i) {
                         encoder->copyBufferToTexture(staging, i * 4, 4, defaultEnvTex, 0, i);
                     }
-                    auto fence = device->createFence();
-                    device->submit(encoder->finish(), fence);
-                    if (fence) fence->wait();
+                    device->submit(encoder->finish());
                 }
             }
             environmentMap = defaultEnvTex;
@@ -7042,16 +7012,6 @@ void Renderer::resize(uint32_t width, uint32_t height) {
         return;
     }
 
-    // Reassigning depthTexture/sceneColorTexture below drops the shared_ptr to
-    // whatever the previous size's textures were, destroying them as soon as
-    // their refcount hits zero. render()'s submit() is async and doesn't
-    // block, so without this, a resize() called shortly after render() (e.g.
-    // a live window resize) can release a depth/scene-color texture the GPU
-    // is still executing against — D3D12's debug layer treats that as fatal
-    // resource corruption. Same reasoning as setAsset()'s identical
-    // waitForIdle() call and Renderer::~Renderer()'s doc comment.
-    if (device) device->waitForIdle();
-
     // The scene color textures of the other frame slots still have the old
     // size; ensureSceneColorTexture() recreates each one (and its bind
     // groups) when its slot comes round. Drop every cached bind group now.
@@ -7108,9 +7068,6 @@ void Renderer::ensureDepthTexture() {
     const uint32_t h = sceneTargetHeight();
     if (depthTexture && depthTexture->getWidth() == w && depthTexture->getHeight() == h) return;
 
-    // Same reasoning as resize(): don't release a depth texture the GPU may
-    // still be using.
-    device->waitForIdle();
     depthTexture = device->createTexture(
         GPU::TextureType::tt2d,
         GPU::PixelFormat::depth32float,
@@ -9531,9 +9488,7 @@ namespace {
                 encoder->copyBufferToTexture(staging, face * stagedPerFace, pitch, tex, 0, face);
             }
             const bool generated = generate && encoder->generateMipmaps(tex);
-            auto fence = device->createFence();
-            device->submit(encoder->finish(), fence);
-            if (fence) fence->wait();
+            device->submit(encoder->finish());
             return (generate && !generated) ? nullptr : tex;
         };
         if (mipLevels > 1) {
@@ -10164,8 +10119,6 @@ void Renderer::setEnvironmentUpAxis(UpAxis axis) {
     // Rebuild the built-in map if it's already made (setScene() makes it on
     // first use); a map the app set stays as it is.
     if (environmentIsBuiltin && environmentMap) {
-        // Frames in flight may still sample the old map and IBL textures.
-        device->waitForIdle();
         if (auto rebuilt = createBuiltinDefaultEnvironmentMap()) {
             setEnvironmentMap(rebuilt);
             environmentIsBuiltin = true;
@@ -10225,7 +10178,6 @@ void Renderer::setFxaaEnabled(bool enabled) {
     fxaaEnabled = enabled;
     ensureSceneColorTexture();
     if (!fxaaEnabled && (fxaaTexture[0] || fxaaTexture[1] || fxaaTexture[2])) {
-        device->waitForIdle();  // as resize(): a frame may still use them
         for (uint32_t f = 0; f < kMaxFramesInFlight; ++f) {
             fxaaScaleBindGroup[f] = nullptr;
             fxaaView[f] = nullptr;
@@ -11001,9 +10953,7 @@ void Renderer::uploadWithMips(const std::shared_ptr<systems::leal::campello_gpu:
     for (uint32_t level = 0; level < mipLevels; ++level) {
         encoder->copyBufferToTexture(staging, offsets[level], rowBytes[level], texture, level, 0);
     }
-    auto fence = device->createFence();
-    device->submit(encoder->finish(), fence);
-    if (fence) fence->wait();
+    device->submit(encoder->finish());
 }
 
 const float* Renderer::materialUniforms(const GpuMaterial* material) const {
@@ -11911,7 +11861,17 @@ void Renderer::render(const RenderScene& scene,
     const bool stagePrevious = gbufferPassActive && gbufferPreviousTransforms[currentFrameIndex % gbufferPreviousTransforms.size()];
     if (stagePrevious) drawPreviousStaging.assign(totalDraws * 32, 0.0f);
     uint64_t txOffset = 0;
+    // Neighbours with the same transform share one: nothing to compute, upload
+    // or bind for the second (a city's draws, whose instances place them).
+    // Not in the G-buffer pass, whose previous transforms differ.
+    const double* sharedTransform = nullptr;
     auto uploadOneTransform = [&](const systems::leal::campello_renderer::DrawCall& draw) {
+        const double* world = draw.worldTransform.data;
+        if (sharedTransform && !stagePrevious && std::memcmp(world, sharedTransform, 16 * sizeof(double)) == 0) {
+            transformOffsets.push_back(txOffset - 128);
+            return;
+        }
+        sharedTransform = world;
         float* matrices = drawTransformStaging.data() + txOffset / sizeof(float);
         auto mvp = vpMatrix * draw.worldTransform;
         // Transpose from row-major (vector_math) to column-major (Metal) format.
@@ -12025,9 +11985,8 @@ void Renderer::render(const RenderScene& scene,
     for (size_t i = 0; i < totalDraws; ++i) {
         if (drawVisible[i]) {
             uploadOneTransform(i < sortedOpaque.size() ? *sortedOpaque[i] : scene.transparent[i - sortedOpaque.size()]);
-        } else {  // not drawn: its place is kept, its transforms aren't read
-            transformOffsets.push_back(txOffset);
-            txOffset += 128;
+        } else {  // not drawn: no transforms, its offset isn't read
+            transformOffsets.push_back(0);
         }
     }
     if (txOffset > 0) {
@@ -13224,13 +13183,13 @@ void Renderer::renderPrimitive(
     // --- 2. Bind bind groups ---
     bool needsTextures = !debugView;
     if (needsTextures) {
-        auto bg = draw.material->bindGroup ? draw.material->bindGroup : defaultBindGroup;
+        const auto& bg = draw.material->bindGroup ? draw.material->bindGroup : defaultBindGroup;
         if (bg) setMeshBindGroup(rpe, 0, bg);
         if (frameBindGroup[currentFrameIndex]) {
             setMeshBindGroup(rpe, 1, frameBindGroup[currentFrameIndex]);
         }
     } else {
-        auto bg = draw.material->flatBindGroup ? draw.material->flatBindGroup : defaultFlatBindGroup;
+        const auto& bg = draw.material->flatBindGroup ? draw.material->flatBindGroup : defaultFlatBindGroup;
         if (bg) setMeshBindGroup(rpe, 0, bg);
     }
 
