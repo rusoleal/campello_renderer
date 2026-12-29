@@ -1235,6 +1235,13 @@ void Renderer::ensureFallbackBuffer(std::shared_ptr<systems::leal::campello_gpu:
 void Renderer::ensureBindGroupLayout() {
     namespace GPU = systems::leal::campello_gpu;
     if (bindGroupLayout) return;
+#if defined(__EMSCRIPTEN__)
+    // Only Metal's drawing binds the layout below, and its 21 textures are more
+    // than the 16 many WebGPU devices allow: an error in every app there.
+    ensureVulkanPbrBindGroupLayouts();
+    bindGroupLayout = vulkanMaterialBindGroupLayout;
+    return;
+#endif
 
     GPU::BindGroupLayoutDescriptor bglDesc{};
 

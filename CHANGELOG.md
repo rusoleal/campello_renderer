@@ -1,9 +1,13 @@
 # Changelog
 
-## [Unreleased]
+## [0.56.1] - 2026-12-29
 
 ### Fixed
 - **WebGPU: FXAA works** (`setFxaaEnabled()`). It had no shader for the web, so it did nothing there.
+- **WebGPU: no error at start on devices with 16 textures per shader stage.** An unused layout had 21. Drawing wasn't affected.
+
+### Changed
+- **campello_image 0.14.0** (was 0.13.0), **vector_math 0.8.0** (was 0.7.0) and **gltf 0.14.1** (was 0.14.0): the latest releases. No API changes. Installed packages of campello_image 0.13 and vector_math 0.7 are no longer accepted.
 
 ### Added
 - **CI for the web**: builds the library and its tests with Emscripten, checks the shaders and runs the tests in headless Chrome.

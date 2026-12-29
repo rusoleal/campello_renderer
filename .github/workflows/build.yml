@@ -293,11 +293,25 @@ jobs:
   # and the tests in headless Chrome, with campello_gpu's runner. The machine has
   # no GPU: Chrome uses its bundled SwiftShader (Vulkan on the processor).
   # =============================================================================
+  # Path tracing takes minutes a test that way, so it's spread over jobs; a new
+  # test lands in "rest" or "path-tracer" by its name.
   build-web:
+    name: build-web (${{ matrix.tests }})
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - tests: rest
+            filter: '-*PathTracer*'
+          - tests: path-tracer
+            filter: '*PathTracer*-*SamplesTheSkyAsALight:*StopsConvergedPixels:*AimsAtLightPortals:*SamplesEmissiveSurfaces'
+          - tests: path-tracer-sky
+            filter: '*PathTracerSamplesTheSkyAsALight:*PathTracerStopsConvergedPixels'
+          - tests: path-tracer-lights
+            filter: '*PathTracerAimsAtLightPortals:*PathTracerSamplesEmissiveSurfaces'
     env:
-      CAMPELLO_GPU_DIR: ${{ github.workspace }}/build/web/_deps/extern_campello_gpu-src
       CHROME_FLAGS: >-
         --no-sandbox
         --use-webgpu-adapter=swiftshader
@@ -312,6 +326,7 @@ jobs:
           submodules: recursive
 
       - name: The embedded shaders match shaders/webgpu
+        if: matrix.tests == 'rest'
         run: |
           ./build_webgpu_shaders.sh
           git diff --exit-code -- src/shaders
@@ -328,19 +343,17 @@ jobs:
         with:
           node-version: 22
 
-      - name: Configure
-        run: emcmake cmake -S . -B build/web -DCMAKE_BUILD_TYPE=Release -DCAMPELLO_RENDERER_BUILD_TEST=ON
-
-      - name: Build
-        run: cmake --build build/web --target campello_renderer_test -j4
-
-      - name: Shader check (headless Chrome)
+      - name: Build and test (headless Chrome)
+        env:
+          CAMPELLO_WEB_TEST_FILTER: ${{ matrix.filter }}
+          CAMPELLO_WEB_TEST_TIMEOUT: 2700
         run: |
           export CHROME_PATH="$(command -v google-chrome)"
           "$CHROME_PATH" --version
-          test/webgpu/run_wgsl_check.sh
+          test/webgpu/run_web_tests.sh build/web
 
-      - name: Tests (headless Chrome)
+      - name: Shader check (headless Chrome)
+        if: matrix.tests == 'rest'
         run: |
           export CHROME_PATH="$(command -v google-chrome)"
-          node "$CAMPELLO_GPU_DIR/tests/webgpu/run_in_browser.mjs" build/web/campello_renderer_test.html --timeout=1500
+          CAMPELLO_GPU_DIR="$PWD/build/web/_deps/extern_campello_gpu-src" test/webgpu/run_wgsl_check.sh
