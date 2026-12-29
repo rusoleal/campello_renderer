@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.56.0] - 2026-12-29
+
+### Changed
+- **campello_gpu 1.0.0** (was 0.48.2). Every one of its functions is blocking or non-blocking, the same on every backend. On Vulkan, uploads no longer wait for the GPU. An app that uses `downloadAsync()` or `getGPUExecutionTimeAsync()` itself must call `Device::processEvents()` once a frame, or its callbacks never run. See campello_gpu's changelog.
+- **Neighbouring draws with the same world transform share it** in `render(RenderScene)`: computed, uploaded and bound once. With campello_gpu's cheaper binding, 1,000 different instanced meshes take 2.4 million processor cycles a frame on a Galaxy Tab S7 FE instead of 4.4. Pictures are the same.
+- **Loading an asset, resizing, uploading textures and mip chains don't wait for the GPU.** `setAsset()`, `resize()`, `setEnvironmentUpAxis()`, `setFxaaEnabled()` and every texture upload did; campello_gpu 1.0.0 destroys what a running frame still uses once it's done. An application needs no `Device::waitForIdle()` before these, `setRenderScale()` or `setShadowMapResolution()` either. The bake of the environment's light still waits between its steps (an Adreno driver loses the device otherwise).
+- `campello_renderer_bench`: a `meshes` scenario (every draw another mesh, as in a city), the thread's processor time, and a checksum of the picture. Pin it to the fast cores on Android (`taskset f0`): the times vary with the core otherwise.
+- Test: `OffscreenRenderTest.DrawsWithTheSameTransformShareIt`.
+- WebGPU: the frame's GPU time (`RenderStats::gpuFrameTimeMs`) is read as on the other backends, and `gbufferGpuTimeMs` is measured there too.
+
 ## [0.55.0] - 2026-12-28
 
 ### Added

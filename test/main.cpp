@@ -140,7 +140,7 @@ static const char *kGltfWithBasisuTexture = R"({
 // ---------------------------------------------------------------------------
 
 TEST(VersionTest, ReturnsExpectedVersion) {
-    EXPECT_EQ(systems::leal::campello_renderer::getVersion(), "0.55.0");
+    EXPECT_EQ(systems::leal::campello_renderer::getVersion(), "0.56.0");
 }
 
 TEST(VersionTest, VersionIsNonEmpty) {
@@ -2502,6 +2502,59 @@ TEST_F(OffscreenRenderTest, ECSPathRendersToOffscreen) {
         }
     }
     EXPECT_TRUE(foundNonBlue) << "All pixels are blue — mesh did not render via ECS path";
+}
+
+// Neighbouring draws with the same transform share one. The picture is the one
+// drawn when no two are quite equal (moved by 1e-12), also around draws out of
+// view and in the middle of an unsorted list.
+TEST_F(OffscreenRenderTest, DrawsWithTheSameTransformShareIt) {
+    if (!device) GTEST_SKIP() << "No GPU device available";
+    namespace GPU = systems::leal::campello_gpu;
+    namespace VM = systems::leal::vector_math;
+    auto asset = GLTF::loadGLTF(kGltfTriangleWithData, kNoOpLoader);
+    ASSERT_NE(asset, nullptr);
+    renderer->setAsset(asset);
+    renderer->resize(64, 64);
+    renderer->createDefaultPipelines(GPU::PixelFormat::rgba8unorm);
+    renderer->setClearColor(0.0f, 0.0f, 1.0f, 1.0f);
+    renderer->setSkyboxEnabled(false);
+    renderer->setViewCulling(true);
+    GpuMesh* mesh = renderer->uploadMesh(asset->meshes->front().primitives.front(), *asset);
+    systems::leal::gltf::Material plain("", nullptr, nullptr, nullptr, nullptr, VM::Vector3<double>(0.0, 0.0, 0.0),
+                                        systems::leal::gltf::AlphaMode::opaque, 0.5, false, true, 1.0, 1.5, 0.0);
+    GpuMaterial* material = renderer->uploadMaterial(plain, *asset);
+    ASSERT_NE(mesh, nullptr);
+    ASSERT_NE(material, nullptr);
+
+    const auto picture = [&](double apart) {
+        RenderScene scene;
+        const VM::Vector3<double> eye(0.0, 0.0, 5.0);
+        scene.camera.view = VM::Matrix4<double>::lookAt(eye, VM::Vector3<double>(0.0, 0.0, 0.0), VM::Vector3<double>(0.0, 1.0, 0.0));
+        scene.camera.projection = VM::Matrix4<double>::perspective(60.0 * 3.14159265358979323846 / 180.0, 1.0, 0.1, 1000.0);
+        scene.camera.position = eye;
+        int n = 0;
+        for (const double x : {-1.5, -1.5, 90.0, -1.5, 1.2, 1.2, 90.0, 90.0, 1.2, -1.5, 0.0}) {
+            DrawCall draw;
+            draw.mesh = mesh;
+            draw.material = material;
+            draw.worldTransform = VM::Matrix4<double>::translate(VM::Vector3<double>(x + apart * n++, 0.0, 0.0));
+            scene.opaque.push_back(draw);
+        }
+        auto tex = makeOffscreenTexture(64, 64);
+        renderer->render(scene, tex->createView(GPU::PixelFormat::rgba8unorm, 1));
+        return readBackPixels(tex);
+    };
+    const auto shared = picture(0.0);
+    EXPECT_EQ(renderer->getLastFrameStats().culledNodeCount, 3u);
+    const auto separate = picture(1e-12);
+    ASSERT_EQ(shared.size(), 64u * 64u * 4u);
+    EXPECT_EQ(shared, separate);
+    // Drawn on the left and on the right.
+    bool left = false, right = false;
+    for (size_t i = 0; i < shared.size(); i += 4) {
+        if (shared[i] > 50) ((i / 4) % 64 < 24 ? left : right) = true;
+    }
+    EXPECT_TRUE(left && right);
 }
 
 TEST_F(OffscreenRenderTest, DifferentPixelFormatBGRA8) {

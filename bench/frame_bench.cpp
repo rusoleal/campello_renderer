@@ -10,6 +10,9 @@
 // Scenarios (all by default):
 //   draws    render(RenderScene): a grid of cubes, one DrawCall each, over
 //            64 materials (sorting, transforms, per-draw binding).
+//   meshes   render(RenderScene): 1000 different meshes, each with an
+//            instance buffer of its own (a city): per-draw binding where
+//            every draw changes its buffers but not its transform.
 //   gltf     render(view): the same grid as glTF nodes (node transforms,
 //            material uniforms, renderPrimitive()).
 //   shadows  render(RenderScene) with a third-person view of one corner of
@@ -22,7 +25,8 @@
 //   denoise  renderGBuffer() + RealtimeDenoiser::denoise() every frame.
 //
 // Per scenario: "cpu" is the time spent inside the calls (encoding and
-// submission; it includes waits for the GPU on earlier frames), "frame" the
+// submission; it includes waits for the GPU on earlier frames), "busy" the
+// thread's processor time (no waits), "frame" the
 // wall time per frame over the run once the GPU has finished, which is the
 // GPU time when the GPU is the bottleneck. Offscreen 1280x720, no vsync.
 
@@ -37,6 +41,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <functional>
 #include <future>
 #include <string>
@@ -154,7 +159,18 @@ void cameraLooking(RenderScene& scene) {
 
 struct Result {
     double cpuMs = 0, frameMs = 0;
+    double busyMs = 0;  // this thread's processor time (0 where unknown)
 };
+
+double threadMs() {
+#if defined(_WIN32) || defined(__EMSCRIPTEN__)
+    return 0;
+#else
+    timespec t{};
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t);
+    return double(t.tv_sec) * 1e3 + double(t.tv_nsec) * 1e-6;
+#endif
+}
 
 // frame() once per frame: kWarmup frames, then `frames` timed ones.
 Result run(const std::shared_ptr<GPU::Device>& device, int frames, const std::function<void()>& frame) {
@@ -163,19 +179,22 @@ Result run(const std::shared_ptr<GPU::Device>& device, int frames, const std::fu
     std::vector<double> cpu;
     cpu.reserve(frames);
     const auto start = Clock::now();
+    const double busy = threadMs();
     for (int i = 0; i < frames; ++i) {
         const auto t0 = Clock::now();
         frame();
         cpu.push_back(std::chrono::duration<double, std::milli>(Clock::now() - t0).count());
     }
+    const double busyMs = (threadMs() - busy) / frames;
     device->waitForIdle();
     const double total = std::chrono::duration<double, std::milli>(Clock::now() - start).count();
     std::sort(cpu.begin(), cpu.end());
-    return {cpu[cpu.size() / 2], total / frames};
+    return {cpu[cpu.size() / 2], total / frames, busyMs};
 }
 
 void report(const char* name, const Result& r) {
-    std::printf("%-8s cpu %7.3f ms (median)   frame %7.3f ms (%6.1f fps)\n", name, r.cpuMs, r.frameMs, 1000.0 / r.frameMs);
+    std::printf("%-8s busy %7.3f ms   cpu %7.3f ms (median)   frame %7.3f ms (%6.1f fps)\n", name, r.busyMs, r.cpuMs, r.frameMs,
+                1000.0 / r.frameMs);
     std::fflush(stdout);
 }
 
@@ -240,6 +259,86 @@ bool buildDrawScene(Renderer& renderer, DrawScene& out) {
     sun.castShadows = true;
     out.scene.lights.push_back(sun);
     return true;
+}
+
+// A city: every draw another mesh, with its own buffers and instances, all with
+// the same transform.
+constexpr int kMeshes = 1000, kInstances = 8;
+
+struct MeshesScene {
+    std::shared_ptr<gltf::GLTF> asset;
+    std::vector<GpuMesh> meshes;
+    RenderScene scene;
+};
+
+bool buildMeshesScene(const std::shared_ptr<GPU::Device>& device, Renderer& renderer, MeshesScene& out) {
+    out.asset = load(gridGltf(false));
+    if (!out.asset) return false;
+    renderer.setAsset(out.asset);
+    if (!gBakeIbl) createPipelines(renderer);
+    std::vector<GpuMaterial*> materials;
+    for (int i = 0; i < 8; ++i) materials.push_back(renderer.uploadMaterial((*out.asset->materials)[i], *out.asset));
+    const float positions[] = {-.2f, -.2f, 0, .2f, -.2f, 0, .2f, .2f, 0, -.2f, .2f, 0};
+    const float normals[] = {0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1};
+    const float tangents[] = {1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1};
+    const float uvs[] = {0, 1, 1, 1, 1, 0, 0, 0};
+    const uint32_t indices[] = {0, 1, 2, 0, 2, 3};
+    out.meshes.resize(kMeshes);  // (their addresses are kept)
+    cameraLooking(out.scene);
+    for (int i = 0; i < kMeshes; ++i) {
+        auto& m = out.meshes[i];
+        const auto vertices = [&](const void* data, size_t bytes) {
+            return device->createBuffer(bytes, GPU::BufferUsage::vertex, const_cast<void*>(data));
+        };
+        m.vertexBuffers[Renderer::VERTEX_SLOT_POSITION] = vertices(positions, sizeof(positions));
+        m.vertexBuffers[Renderer::VERTEX_SLOT_NORMAL] = vertices(normals, sizeof(normals));
+        m.vertexBuffers[Renderer::VERTEX_SLOT_TANGENT] = vertices(tangents, sizeof(tangents));
+        m.vertexBuffers[Renderer::VERTEX_SLOT_TEXCOORD0] = vertices(uvs, sizeof(uvs));
+        m.indexBuffer = device->createBuffer(sizeof(indices), GPU::BufferUsage::index, const_cast<uint32_t*>(indices));
+        m.indexCount = 6;
+        m.indexFormat = GPU::IndexFormat::uint32;
+        m.vertexCount = 4;
+        m.layout = nullptr;
+        m.setBoundsFromPositions(positions, 4);
+        float instances[kInstances * 16] = {};
+        for (int k = 0; k < kInstances; ++k) {
+            const int at = i * kInstances + k;
+            float* t = instances + k * 16;
+            t[0] = t[5] = t[10] = t[15] = 1.0f;
+            t[12] = float(at % 100) * 0.6f - 30.0f;
+            t[13] = float(at / 100) * 0.6f - 24.0f;
+        }
+        DrawCall draw;
+        draw.mesh = &m;
+        draw.material = materials[size_t(i % 8)];
+        draw.worldTransform = VM::Matrix4<double>::identity();
+        draw.instanceCount = kInstances;
+        draw.instanceTransformBuffer = vertices(instances, sizeof(instances));
+        draw.localBounds = std::array<double, 6>{-31, -25, -1, 31, 25, 1};
+        out.scene.opaque.push_back(draw);
+    }
+    LightData sun;
+    sun.type = 0;
+    sun.direction = VM::Vector3<double>(-0.3, -0.5, -1.0);
+    out.scene.lights.push_back(sun);
+    return true;
+}
+
+// The last picture, for comparing builds: a checksum of its pixels.
+void checksum(const std::shared_ptr<GPU::Device>& device, Renderer& renderer, const RenderScene& scene) {
+    auto readable = device->createTexture(GPU::TextureType::tt2d, GPU::PixelFormat::rgba8unorm, kWidth, kHeight, 1, 1, 1,
+                                          (GPU::TextureUsage)(uint32_t(GPU::TextureUsage::renderTarget) |
+                                                              uint32_t(GPU::TextureUsage::copySrc)));
+    if (!readable) return;
+    renderer.render(scene, readable->createView(GPU::PixelFormat::rgba8unorm, 1));
+    device->waitForIdle();
+    std::vector<uint8_t> pixels(size_t(kWidth) * kHeight * 4);
+    if (!readable->download(0, 0, pixels.data(), pixels.size())) return;
+    uint64_t sum = 1469598103934665603ull;
+    size_t drawn = 0;
+    for (size_t i = 0; i < pixels.size(); ++i) sum = (sum ^ pixels[i]) * 1099511628211ull;
+    for (size_t i = 0; i < pixels.size(); i += 4) drawn += pixels[i] != pixels[0] || pixels[i + 1] != pixels[1];
+    std::printf("         picture %016llx, %.0f%% drawn\n", (unsigned long long)sum, 400.0 * drawn / pixels.size());
 }
 
 // Fragment-bound: one opaque quad filling a 3840x2160 view (8.3M shaded
@@ -333,7 +432,19 @@ int main(int argc, char** argv) {
         auto view = target(device);
         if (view && buildDrawScene(renderer, draws)) {
             report("draws", run(device, frames, [&] { renderer.render(draws.scene, view); }));
-
+            checksum(device, renderer, draws.scene);
+        }
+    }
+    if (only.empty() || only == "meshes") {
+        Renderer renderer(device);
+        renderer.resize(kWidth, kHeight);
+        if (gBakeIbl) createPipelines(renderer);
+        renderer.setSkyboxEnabled(false);
+        MeshesScene city;
+        auto view = target(device);
+        if (view && buildMeshesScene(device, renderer, city)) {
+            report("meshes", run(device, frames, [&] { renderer.render(city.scene, view); }));
+            checksum(device, renderer, city.scene);
         }
     }
     if (only.empty() || only == "shadows") {
