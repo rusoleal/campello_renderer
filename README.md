@@ -68,7 +68,7 @@ See `inc/campello_renderer/campello_renderer.hpp` for the full public API, and `
 ## Dependencies
 
 * [systems::leal::gltf](https://github.com/rusoleal/gltf) v0.14.1 — C++ glTF/GLB asset loader
-* [systems::leal::campello_gpu](https://github.com/rusoleal/campello_gpu) v1.0.0 — Low-level multiplatform GPU abstraction (Vulkan, Metal, DirectX 12)
+* [systems::leal::campello_gpu](https://github.com/rusoleal/campello_gpu) v1.1.1 — Low-level multiplatform GPU abstraction (Vulkan, Metal, DirectX 12)
 * [systems::leal::campello_image](https://github.com/rusoleal/campello_image) v0.14.0 — Image decoding (PNG, JPEG, WebP, HDR, OpenEXR) + GPU-compressed texture transcoding (Basis Universal / KTX2); linked privately
 * [systems::leal::vector_math](https://github.com/rusoleal/vector_math) v0.8.0 — Vector/matrix/quaternion math, SIMD-accelerated
 * [campello_procedural](https://github.com/rusoleal/campello_procedural) v0.4.0 — procedural texture graphs; static, linked privately
