@@ -652,6 +652,12 @@ void main() {
     // drew the cut-out parts of leaves.
     bool cutOut = (kMaterialFeatures & kFeatureAlphaMask) != 0u && mat.alphaMode > 0.5 && mat.alphaMode < 1.5 && baseColor.a < mat.alphaCutoff;
 
+    // Debug views that don't need the lighting (the others follow it).
+    if (MAT_viewMode > 0.5 && MAT_viewMode < 2.5) {
+        outColor = vec4(MAT_viewMode < 1.5 ? normalize(worldNormalIn) * 0.5 + 0.5 : baseColor.rgb, 1.0);
+        return;
+    }
+
     // A shadow catcher (Renderer::setMaterialShadowCatcher()): black at the
     // base colour's alpha where the sun is blocked, clear where it reaches,
     // so what's behind (the background) shows through.
@@ -969,6 +975,40 @@ void main() {
         f0 *= f0;
         float fresnelT = f0 + (1.0 - f0) * pow(1.0 - NdotV, 5.0);
         transmittance = transmission * (1.0 - fresnelT) * (1.0 - metallic);
+    }
+
+    // The debug views (Renderer::setViewMode(), ViewMode's values), as in
+    // default.metal.
+    if (MAT_viewMode > 0.5) {
+        vec3 view = vec3(0.0);
+        switch (int(MAT_viewMode + 0.5)) {
+            case 3: view = vec3(metallic); break;  // metallic
+            case 4: view = vec3(roughness); break;  // roughness
+            case 5: view = vec3(occlusion); break;  // occlusion
+            case 6: view = emissive; break;  // emissive
+            case 7: view = vec3(baseColor.a); break;  // alpha
+            case 8: view = vec3(fract(uv0), 0.0); break;  // uv0
+            case 9: view = vec3(specularFactor); break;  // specularFactor
+            case 10: view = specularColorFactorSampled; break;  // specularColor
+            case 11: view = sheenColor; break;  // sheenColor
+            case 12: view = vec3(sheenRoughness); break;  // sheenRoughness
+            case 13: view = vec3(ccFactor); break;  // clearcoat
+            case 14: view = vec3(ccRoughness); break;  // clearcoatRoughness
+            case 15: view = ccN * 0.5 + 0.5; break;  // clearcoatNormal
+            case 16: view = vec3(transmission); break;  // transmission
+            case 17: view = iblDiffuse + iblSpecular; break;  // environment
+            case 18: {  // iridescence
+                float f0v = (mat.ior - 1.0) / (mat.ior + 1.0);
+                vec3 baseF0 = mix(vec3(f0v * f0v) * mat.specularColorFactor.xyz, baseColor.rgb, metallic);
+                view = EvalIridescence(1.0, mat.iridescenceIor, NdotV, iridescenceThickness, baseF0) * iridescenceFactor;
+                break;
+            }
+            case 19: view = vec3(anisoStrength); break;  // anisotropy
+            case 20: view = vec3(MAT_dispersion); break;  // dispersion
+        }
+        outColor = vec4(view, 1.0);
+        if (cutOut) discard;
+        return;
     }
 
     // --- Punctual light loop (up to 4 lights) ---

@@ -5664,8 +5664,7 @@ void Renderer::createDefaultPipelines(systems::leal::campello_gpu::PixelFormat c
 
     // --- Mesh pipelines: the recipe meshPipeline() builds from ---
     // One SPIR-V fragment shader for every program (no flat/debug variants
-    // yet) and no blend state yet (blend draws use the opaque state, depth
-    // writes included). default.vert reads POSITION, NORMAL, TEXCOORD_0,
+    // yet). default.vert reads POSITION, NORMAL, TEXCOORD_0,
     // TANGENT, COLOR_0 and TEXCOORD_1 (no skinning); default_lean.vert only
     // POSITION. Per-draw transforms are per-instance attributes (locations
     // 16-19, 24-27) in the slot after the attributes (meshPipeline()); the
@@ -5702,7 +5701,7 @@ void Renderer::createDefaultPipelines(systems::leal::campello_gpu::PixelFormat c
         programs[kPbrProgram].vertexStages.push_back({semanticBit(VertexSemantic::position), vertModule, "vs_line", true});
         programs[kPbrProgram].fragmentModule = fragModule;
         programs[kPbrProgram].fragmentEntries = {"", "fs_main", ""};
-        // WebGPU has blend state: alpha-blended materials blend, without depth writes.
+        // Alpha-blended materials blend, without depth writes.
         meshRecipe.supportsBlend = true;
         programs[kPbrProgram].supportsBlend = true;
         meshRecipe.alphaBlend.color = { GPU::BlendFactor::srcAlpha, GPU::BlendFactor::oneMinusSrcAlpha, GPU::BlendOperation::add };
@@ -5751,7 +5750,13 @@ void Renderer::createDefaultPipelines(systems::leal::campello_gpu::PixelFormat c
         programs[kPbrProgram].fragmentModule = fragModule;
         programs[kPbrProgram].fragmentEntries = {"", "main", ""};
         meshRecipe.materialFeatureConstant = true;  // default.frag's kMaterialFeatures (constant_id 0)
-        meshRecipe.supportsBlend = false;
+        // Alpha-blended materials blend, without depth writes.
+        meshRecipe.supportsBlend = true;
+        programs[kPbrProgram].supportsBlend = true;
+        meshRecipe.alphaBlend.color = { GPU::BlendFactor::srcAlpha, GPU::BlendFactor::oneMinusSrcAlpha, GPU::BlendOperation::add };
+        meshRecipe.alphaBlend.alpha = { GPU::BlendFactor::one, GPU::BlendFactor::oneMinusSrcAlpha, GPU::BlendOperation::add };
+        meshRecipe.blendDepthStencil = ds;
+        meshRecipe.blendDepthStencil.depthWriteEnabled = false;
         // The G-buffer (renderGBuffer()): gbuffer.vert / gbuffer_lean.vert
         // (default.vert's reads plus the previous transform, a per-instance
         // buffer: previous clip from local at locations 20-23, the jitter at
@@ -6462,7 +6467,7 @@ void Renderer::createDefaultPipelines(systems::leal::campello_gpu::PixelFormat c
     desc.frontFace = GPU::FrontFace::ccw;
 
     // --- Mesh pipelines: the recipe meshPipeline() builds from ---
-    // As on Vulkan: one pixel shader for every program, no blend state yet,
+    // As on Vulkan: one pixel shader for every program,
     // transforms as per-instance attributes after the attribute slots. Position-only
     // meshes (VertexLayout::positionOnly()) take leanVertex, which pixelMain gives
     // the flat face normal.
@@ -6525,7 +6530,13 @@ void Renderer::createDefaultPipelines(systems::leal::campello_gpu::PixelFormat c
                 device->createShaderModule(kDefaultDirectXSimplePixelShader, kDefaultDirectXSimplePixelShaderSize);
         }
         programs[kPbrProgram].fragmentEntries = {"", "pixelMain", ""};
-        meshRecipe.supportsBlend = false;
+        // Alpha-blended materials blend, without depth writes.
+        meshRecipe.supportsBlend = true;
+        programs[kPbrProgram].supportsBlend = true;
+        meshRecipe.alphaBlend.color = { GPU::BlendFactor::srcAlpha, GPU::BlendFactor::oneMinusSrcAlpha, GPU::BlendOperation::add };
+        meshRecipe.alphaBlend.alpha = { GPU::BlendFactor::one, GPU::BlendFactor::oneMinusSrcAlpha, GPU::BlendOperation::add };
+        meshRecipe.blendDepthStencil = ds;
+        meshRecipe.blendDepthStencil.depthWriteEnabled = false;
         // The G-buffer (renderGBuffer()): gbufferVertex (vertexMain's reads
         // plus the previous transform, a per-instance buffer: previous clip
         // from local at locations 20-23, the jitter at 28) and gbufferPixel
