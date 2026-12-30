@@ -6892,9 +6892,6 @@ TEST_F(OffscreenRenderTest, PathTracerShadowsTheGroundUnderAPlate) {
 // the light than any caster (beyond the shadow map's far plane). The path
 // tracer sees it the same way.
 TEST_F(OffscreenRenderTest, ShadowCatcherShowsOnlyTheSunsShadow) {
-#if defined(_WIN32)
-    GTEST_SKIP() << "DirectX: a BLEND unlit draw comes out opaque black in a RenderScene frame on CI's device (CHANGELOG 0.43.0)";
-#endif
     if (!device) GTEST_SKIP() << "No GPU device available";
     namespace GPU = systems::leal::campello_gpu;
     namespace VM = systems::leal::vector_math;
@@ -7037,9 +7034,6 @@ TEST_F(OffscreenRenderTest, ShadowCatcherShowsOnlyTheSunsShadow) {
 // with a 5 cm near plane, the sun at 30 degrees. Ground away from the
 // block's shadow stays clear (with the near shadow cascade in use).
 TEST_F(OffscreenRenderTest, ShadowCatcherAtBuildingScale) {
-#if defined(_WIN32)
-    GTEST_SKIP() << "DirectX: a BLEND unlit draw comes out opaque black in a RenderScene frame on CI's device (CHANGELOG 0.43.0)";
-#endif
     if (!device) GTEST_SKIP() << "No GPU device available";
     namespace GPU = systems::leal::campello_gpu;
     namespace VM = systems::leal::vector_math;
@@ -10538,6 +10532,67 @@ static const char* kGltfPerTextureTransforms = R"({
     "buffers": [{"byteLength": 140, "uri": "data:application/octet-stream;base64,AACAvwAAgL8AAAAAAACAPwAAgL8AAAAAAACAPwAAgD8AAAAAAACAvwAAgD8AAAAAAAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAgD8AAIA/AACAPwAAgD8AAAAAAAAAAAAAAAAAAAEAAgAAAAIAAwA="}]
 })";
 
+// A BLEND material at alpha 0.5 mixes with what's behind it, in the glTF path
+// and in a RenderScene. (Vulkan and DirectX drew it opaque.)
+TEST_F(OffscreenRenderTest, BlendMaterialsMixWithWhatIsBehind) {
+    if (!device) GTEST_SKIP() << "No GPU device available";
+    namespace GPU = systems::leal::campello_gpu;
+    namespace VM = systems::leal::vector_math;
+    // The quad below, with a plain unlit red material at alpha 0.5.
+    std::string gltf = kGltfPerTextureTransforms;
+    const size_t from = gltf.find("\"materials\": [{"), to = gltf.find("\"samplers\"");
+    ASSERT_TRUE(from != std::string::npos && to != std::string::npos);
+    gltf.replace(from, to - from,
+                 "\"materials\": [{\"alphaMode\": \"BLEND\", \"extensions\": {\"KHR_materials_unlit\": {}},"
+                 "\"pbrMetallicRoughness\": {\"baseColorFactor\": [1, 0, 0, 0.5]}}],\n    ");
+    auto asset = GLTF::loadGLTF(gltf, kNoOpLoader);
+    ASSERT_NE(asset, nullptr);
+    constexpr uint32_t kSize = 64;
+    renderer->setAsset(asset);
+    renderer->resize(kSize, kSize);
+    renderer->createDefaultPipelines(GPU::PixelFormat::rgba8unorm);
+    renderer->setSkyboxEnabled(false);
+    renderer->setClearColor(0.0f, 0.0f, 1.0f, 1.0f);
+    const auto middle = [&](const std::function<void(std::shared_ptr<GPU::TextureView>)>& draw) {
+        auto target = makeOffscreenTexture(kSize, kSize);
+        draw(target->createView(GPU::PixelFormat::rgba8unorm, 1));
+        const auto pixels = readBackPixels(target);
+        const size_t at = (size_t(kSize / 2) * kSize + kSize / 2) * 4;
+        return std::array<int, 3>{pixels[at], pixels[at + 1], pixels[at + 2]};
+    };
+    const auto check = [](const std::array<int, 3>& c, const char* path) {
+        EXPECT_NEAR(c[0], 128, 4) << path << ": half the material's red";
+        EXPECT_NEAR(c[1], 0, 4) << path;
+        EXPECT_NEAR(c[2], 128, 4) << path << ": half the background's blue";
+    };
+    check(middle([&](auto view) { renderer->render(view); }), "glTF");
+
+    GpuMaterial* glass = renderer->uploadMaterial((*asset->materials)[0], *asset);
+    ASSERT_NE(glass, nullptr);
+    const std::vector<float> positions = {-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0};
+    const std::vector<uint32_t> indices = {0, 1, 2, 0, 2, 3};
+    GpuMesh mesh;
+    mesh.vertexBuffers[Renderer::VERTEX_SLOT_POSITION] =
+        device->createBuffer(positions.size() * 4, GPU::BufferUsage::vertex, const_cast<float*>(positions.data()));
+    mesh.indexBuffer = device->createBuffer(indices.size() * 4, GPU::BufferUsage::index, const_cast<uint32_t*>(indices.data()));
+    mesh.indexCount = 6;
+    mesh.indexFormat = GPU::IndexFormat::uint32;
+    mesh.vertexCount = 4;
+    mesh.layout = &VertexLayout::positionOnly();
+    mesh.setBoundsFromPositions(positions.data(), 4);
+    RenderScene scene;
+    scene.camera.view = VM::Matrix4<double>::lookAt(VM::Vector3<double>(0.0, 0.0, 2.0), VM::Vector3<double>(0.0, 0.0, 0.0),
+                                                    VM::Vector3<double>(0.0, 1.0, 0.0));
+    scene.camera.projection = VM::Matrix4<double>::perspective(60.0 * 3.14159265358979323846 / 180.0, 1.0, 0.1, 100.0);
+    scene.camera.position = VM::Vector3<double>(0.0, 0.0, 2.0);
+    DrawCall draw;
+    draw.mesh = &mesh;
+    draw.material = glass;
+    draw.worldTransform = VM::Matrix4<double>::identity();
+    scene.transparent.push_back(draw);
+    check(middle([&](auto view) { renderer->render(scene, view); }), "RenderScene");
+}
+
 TEST_F(OffscreenRenderTest, EachTextureUsesItsOwnTextureTransform) {
     if (!device) GTEST_SKIP() << "No GPU device available";
     namespace GPU = systems::leal::campello_gpu;
@@ -10568,6 +10623,13 @@ TEST_F(OffscreenRenderTest, EachTextureUsesItsOwnTextureTransform) {
     // Roughness is the green channel (1 on the right half), occlusion the red (0 there).
     EXPECT_GT(leftHalf(ViewMode::roughness)[0], 200) << "roughness 1, not 0.04";
     EXPECT_LT(leftHalf(ViewMode::occlusion)[0], 40) << "occlusion 0, not 1";
+    // The views themselves (Vulkan had none): the quad faces +z, its u is about 0.25 here.
+    const auto normal = leftHalf(ViewMode::worldNormal);
+    EXPECT_NEAR(normal[0], 128, 3);
+    EXPECT_NEAR(normal[2], 255, 3);
+    const auto uv = leftHalf(ViewMode::uv0);
+    EXPECT_GT(uv[0], 40);
+    EXPECT_LT(uv[0], 128);
 }
 
 // The environment's light (IBL) on a plain material, per normal direction.

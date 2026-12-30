@@ -5,6 +5,10 @@
 ### Changed
 - **campello_gpu 1.2.0** (was 1.1.1). Uploads go to the GPU together instead of one submission each (Vulkan, Metal, Direct3D 12), so many small ones cost less; a model with a few large textures loads in the same time as before. On Direct3D 12 with a discrete GPU, vertex and index buffers live in video memory (not run on such a GPU yet). On iPhone and iPad, `Device::getAdapters()` is no longer empty. This library's code doesn't change. See campello_gpu's changelog.
 
+### Fixed
+- **Vulkan and DirectX: BLEND materials blend.** They were drawn opaque, and hid what was behind them: transparent glTF materials, `RenderScene::transparent` draws and shadow catchers (whose ground was solid black). App programs with `blending` (`ShaderProgramDesc`) too. The pipelines had no blend state; Metal and WebGPU did. Pictures with such materials change on Android, Linux and Windows. Tests: `OffscreenRenderTest.BlendMaterialsMixWithWhatIsBehind`; the two shadow catcher tests run on Windows now.
+- **Vulkan: the debug views** (`setViewMode()`). The shader ignored the mode and drew the normal picture. All of `ViewMode` works, as on Metal.
+
 ## [0.56.2] - 2026-12-30
 
 ### Changed
