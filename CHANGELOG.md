@@ -1,5 +1,10 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+- **campello_gpu 1.2.0** (was 1.1.1). Uploads go to the GPU together instead of one submission each (Vulkan, Metal, Direct3D 12), so many small ones cost less; a model with a few large textures loads in the same time as before. On Direct3D 12 with a discrete GPU, vertex and index buffers live in video memory (not run on such a GPU yet). On iPhone and iPad, `Device::getAdapters()` is no longer empty. This library's code doesn't change. See campello_gpu's changelog.
+
 ## [0.56.2] - 2026-12-30
 
 ### Changed
