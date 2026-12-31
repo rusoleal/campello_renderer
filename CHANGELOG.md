@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.57.1] - 2026-12-31
+
+### Changed
+- **`setEnvironmentMap()` with a small map no longer stops the application.** Its faces are computed together, up to 16384 texels in a command buffer, and a map that fits in one (32x32 faces: a calculated sky that changes while the application runs) isn't waited for. It took 42 submissions, each waited for. Larger maps still wait between command buffers, which some Adreno GPUs need. The pictures don't change.
+
 ## [0.57.0] - 2026-12-30
 
 ### Changed

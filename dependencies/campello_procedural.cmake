@@ -14,7 +14,7 @@ if(DEFINED CAMPELLO_PROCEDURAL_SOURCE AND EXISTS "${CAMPELLO_PROCEDURAL_SOURCE}/
     message(STATUS "Using local campello_procedural: ${CAMPELLO_PROCEDURAL_SOURCE}")
     FetchContent_Declare(extern_campello_procedural SOURCE_DIR ${CAMPELLO_PROCEDURAL_SOURCE})
 else()
-    message(STATUS "Fetching campello_procedural v0.1.0 from GitHub")
+    message(STATUS "Fetching campello_procedural v0.4.0 from GitHub")
     FetchContent_Declare(
             extern_campello_procedural
             GIT_REPOSITORY https://github.com/rusoleal/campello_procedural
