@@ -1808,20 +1808,28 @@ void Renderer::bakeIblResources() {
         }
         iblBakeUniformBuffer->upload(0, slots.size(), slots.data());
     }
-    // One command buffer per job (a face of one mip): the whole bake is
+    // Jobs (a face of one mip) share a command buffer up to kBatchTexels, a
+    // large one has its own: the whole bake of a large map is
     // ~370M environment samples (before filtered importance sampling cut
     // it about tenfold), and as one command buffer it outlasted
     // Apple GPUs' command buffer watchdog in the browser ("Caused GPU Hang
-    // Error", device lost). Each job alone is a fraction of that.
-    // Natively each job is also waited for before the next is submitted:
+    // Error", device lost). Each batch alone is a fraction of that.
+    // Natively each batch is also waited for before the next is submitted:
     // the 67 queued at once lost the device on an Adreno 642L (every later
     // submission failed, so nothing drew) and wedged an Adreno 618's driver.
-    // The bake runs at load time; the waits cost it nothing that matters.
+    // A small map (a face of 32 texels: a calculated sky that changes while
+    // the application runs) is a single batch, and isn't waited for at all:
+    // the frames submitted after it read the finished maps. Its 42 waits took
+    // 50 ms on an Adreno 642L.
+    constexpr float kBatchTexels = 16384.0f;
     std::vector<std::shared_ptr<GPU::BindGroup>> groups;  // alive until the bake has run
     std::shared_ptr<GPU::Fence> lastFence;
+    bool waited = false;
+    std::shared_ptr<GPU::CommandEncoder> encoder;
+    float batchTexels = 0.0f;
     for (size_t i = 0; i < jobs.size(); ++i) {
         const auto& job = jobs[i];
-        auto encoder = device->createCommandEncoder();
+        if (!encoder) encoder = device->createCommandEncoder();
         if (!encoder) return;
         GPU::BindGroupDescriptor bgDesc{};
         bgDesc.layout = iblBakeBindGroupLayout;
@@ -1847,28 +1855,37 @@ void Renderer::bakeIblResources() {
         };
 #endif
         auto bindGroup = device->createBindGroup(bgDesc);
-        if (!bindGroup) continue;
-        groups.push_back(bindGroup);
+        if (bindGroup) {
+            groups.push_back(bindGroup);
 
-        GPU::ColorAttachment ca{};
-        ca.clearValue[0] = 0.0f; ca.clearValue[1] = 0.0f;
-        ca.clearValue[2] = 0.0f; ca.clearValue[3] = 1.0f;
-        ca.depthSlice = 0;
-        ca.loadOp  = GPU::LoadOp::clear;
-        ca.storeOp = GPU::StoreOp::store;
-        ca.view = job.target;
-        GPU::BeginRenderPassDescriptor rpDesc{};
-        rpDesc.colorAttachments = { ca };
-        if (auto rpe = encoder->beginRenderPass(rpDesc)) {
-            rpe->setViewport(0.0f, 0.0f, job.data.outputSize, job.data.outputSize, 0.0f, 1.0f);
-            rpe->setScissorRect(0.0f, 0.0f, job.data.outputSize, job.data.outputSize);
-            rpe->setPipeline(pipelineIblBake);
-            rpe->setBindGroup(0, bindGroup);
-            rpe->draw(3);
-            rpe->end();
+            GPU::ColorAttachment ca{};
+            ca.clearValue[0] = 0.0f; ca.clearValue[1] = 0.0f;
+            ca.clearValue[2] = 0.0f; ca.clearValue[3] = 1.0f;
+            ca.depthSlice = 0;
+            ca.loadOp  = GPU::LoadOp::clear;
+            ca.storeOp = GPU::StoreOp::store;
+            ca.view = job.target;
+            GPU::BeginRenderPassDescriptor rpDesc{};
+            rpDesc.colorAttachments = { ca };
+            if (auto rpe = encoder->beginRenderPass(rpDesc)) {
+                rpe->setViewport(0.0f, 0.0f, job.data.outputSize, job.data.outputSize, 0.0f, 1.0f);
+                rpe->setScissorRect(0.0f, 0.0f, job.data.outputSize, job.data.outputSize);
+                rpe->setPipeline(pipelineIblBake);
+                rpe->setBindGroup(0, bindGroup);
+                rpe->draw(3);
+                rpe->end();
+            }
         }
+        const auto texels = [&](size_t k) { return jobs[k].data.outputSize * jobs[k].data.outputSize; };
+        batchTexels += texels(i);
+        const bool last = i + 1 == jobs.size();
+        if (!last && batchTexels + texels(i + 1) <= kBatchTexels) continue;
         lastFence = device->createFence();
         device->submit(encoder->finish(), lastFence);
+        encoder = nullptr;
+        batchTexels = 0.0f;
+        if (last && !waited) return;  // the only batch
+        waited = true;
 #if !defined(__EMSCRIPTEN__)
         lastFence->wait();
 #endif
