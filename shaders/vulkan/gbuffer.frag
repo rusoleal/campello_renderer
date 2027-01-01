@@ -68,7 +68,7 @@ layout(std140, set = 0, binding = 24) uniform MaterialUniforms {
     float hasAnisotropicTexture;     // 316
     float dispersion;                // 320
     float worldMapping;              // 324  world-space box mapping: world units per repeat (0: off)
-    float worldMappingUp;            // 328  1: z up, 0: y up
+    float worldMappingUp;            // 328  1: z up, 0: y up; 2, -1: the same on curved ground
     float macroVariation;            // 332  world mapping's macro variation strength (0: off)
     vec4  normalUvTransformRow0;     // 336  independent KHR_texture_transform for normalTexture
     vec4  normalUvTransformRow1;     // 352
@@ -191,14 +191,28 @@ vec3 macroTint(vec2 uv, float strength) {
     return (1.0 + strength * 1.2 * b) * vec3(1.0 + strength * 0.6 * w, 1.0, 1.0 - strength * 0.6 * w);
 }
 
-void worldMappingFrame(vec3 P, vec3 N, float size, bool zUp, out vec2 uv, out vec3 T, out vec3 B) {
+// On curved ground (Renderer::setMaterialWorldMappingCurved(), MaterialUniforms::worldMappingUp) a
+// direction of each point's own would tear the texture: far from the origin a
+// small turn moves it by many repeats. There it's the nearest of eight fixed
+// directions, and noise makes the borders between them ragged, so that they
+// don't show as lines. No more samples than without.
+void worldMappingFrame(vec3 P, vec3 N, float size, float up, out vec2 uv, out vec3 T, out vec3 B) {
+    bool zUp = up > 0.5;
+    bool curved = up < -0.5 || up > 1.5;
+    vec2 plan = zUp ? P.xy : P.xz;
+    float ragged = curved ? 0.9 * (macroFbm((plan + 0.7 * (zUp ? P.z : P.y)) * (5.0 / size)) - 0.5) : 0.0;
     vec3 U = zUp ? vec3(0.0, 0.0, 1.0) : vec3(0.0, 1.0, 0.0);
     float nu = dot(N, U);
-    if (abs(nu) > 0.7071) {
+    if (abs(nu) > (curved ? 0.7071 + 0.2 * ragged : 0.7071)) {
         T = vec3(1.0, 0.0, 0.0);
         B = zUp ? vec3(0.0, -1.0, 0.0) : vec3(0.0, 0.0, 1.0);
     } else {
         vec3 h = normalize(N - U * nu);
+        if (curved) {
+            float turn = atan(zUp ? h.y : h.z, h.x);
+            float snapped = round(turn * (4.0 / 3.14159265) + ragged) * (3.14159265 / 4.0);
+            h = zUp ? vec3(cos(snapped), sin(snapped), 0.0) : vec3(cos(snapped), 0.0, sin(snapped));
+        }
         T = cross(U, h);
         B = -U;
     }
@@ -221,7 +235,7 @@ void main() {
     }
     if (mat.worldMapping > 0.0) {
         vec3 T, B;
-        worldMappingFrame(worldPos, normalize(worldNormal), mat.worldMapping, mat.worldMappingUp > 0.5, texcoord0, T, B);
+        worldMappingFrame(worldPos, normalize(worldNormal), mat.worldMapping, mat.worldMappingUp, texcoord0, T, B);
         worldTangent = T;
         worldBitangent = B;
     }

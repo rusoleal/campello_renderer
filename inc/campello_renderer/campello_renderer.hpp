@@ -6,6 +6,7 @@
 #include <memory>
 #include <algorithm>
 #include <optional>
+#include <set>
 #include <array>
 #include <string>
 #include <unordered_map>
@@ -367,6 +368,8 @@ namespace systems::leal::campello_renderer {
         // setMaterialWorldMapping(): world units per repeat, by uniform slot
         // (applied whenever the slot is written).
         std::map<uint32_t, float> materialWorldMappings;
+        // setMaterialWorldMappingCurved(): the slots where it's on.
+        std::set<uint32_t> materialWorldMappingsCurved;
         // setMaterialMacroVariation(): strength by uniform slot (as above).
         std::map<uint32_t, float> materialMacroVariations;
         // Vulkan/WebGPU bind groups that hold materialUniformBuffer (binding
@@ -2005,6 +2008,16 @@ namespace systems::leal::campello_renderer {
         /// textures run on across separate meshes. The up axis is the
         /// environment's (setEnvironmentUpAxis()). 0 turns it off.
         void setMaterialWorldMapping(GpuMaterial* material, float repeatSize);
+
+        /// World mapping for curved, steep surfaces far from the origin
+        /// (cliffs, rock): off (the default), a steep face is mapped along
+        /// its own horizontal direction, exact on flat walls, but where the
+        /// normal turns from pixel to pixel the texture is torn. On, it takes
+        /// the nearest of eight fixed directions (at most 8 % stretched), with
+        /// ragged borders between them. The same number of texture samples.
+        /// The path tracer keeps the plain mapping, by the triangles' own
+        /// normals. Without world mapping it does nothing.
+        void setMaterialWorldMappingCurved(GpuMaterial* material, bool curved);
 
         /// Macro variation for `material`'s world-mapped base colour texture
         /// (setMaterialWorldMapping()), so its tiling doesn't show over large

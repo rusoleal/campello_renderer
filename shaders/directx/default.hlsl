@@ -171,7 +171,7 @@ cbuffer MaterialUniforms : register(b24) {
     float hasAnisotropicTexture;      // 316
     float dispersion;                 // 320
     float worldMapping;               // 324  world-space box mapping: world units per repeat (0: off; G-buffer only here)
-    float worldMappingUp;             // 328  1: z up, 0: y up
+    float worldMappingUp;             // 328  1: z up, 0: y up; 2, -1: the same on curved ground
     float macroVariation;             // 332  world mapping's macro variation strength (0: off)
     float4 normalUvTransformRow0;     // 336  independent KHR_texture_transform for normalTexture
     float4 normalUvTransformRow1;     // 352
@@ -721,14 +721,28 @@ float3 macroTint(float2 uv, float strength) {
 // World-space box mapping (MaterialUniforms::worldMapping, default.frag):
 // texture coordinates from the world position on the plane facing the
 // normal's dominant direction, with that plane's tangent frame.
-void worldMappingFrame(float3 P, float3 N, float size, bool zUp, out float2 uv, out float3 T, out float3 B) {
+// On curved ground (Renderer::setMaterialWorldMappingCurved(), MaterialUniforms::worldMappingUp) a
+// direction of each point's own would tear the texture: far from the origin a
+// small turn moves it by many repeats. There it's the nearest of eight fixed
+// directions, and noise makes the borders between them ragged, so that they
+// don't show as lines. No more samples than without.
+void worldMappingFrame(float3 P, float3 N, float size, float up, out float2 uv, out float3 T, out float3 B) {
+    bool zUp = up > 0.5;
+    bool curved = up < -0.5 || up > 1.5;
+    float2 plan = zUp ? P.xy : P.xz;
+    float ragged = curved ? 0.9 * (macroFbm((plan + 0.7 * (zUp ? P.z : P.y)) * (5.0 / size)) - 0.5) : 0.0;
     float3 U = zUp ? float3(0.0, 0.0, 1.0) : float3(0.0, 1.0, 0.0);
     float nu = dot(N, U);
-    if (abs(nu) > 0.7071) {
+    if (abs(nu) > (curved ? 0.7071 + 0.2 * ragged : 0.7071)) {
         T = float3(1.0, 0.0, 0.0);
         B = zUp ? float3(0.0, -1.0, 0.0) : float3(0.0, 0.0, 1.0);
     } else {
         float3 h = normalize(N - U * nu);
+        if (curved) {
+            float turn = atan2(zUp ? h.y : h.z, h.x);
+            float snapped = round(turn * (4.0 / 3.14159265) + ragged) * (3.14159265 / 4.0);
+            h = zUp ? float3(cos(snapped), sin(snapped), 0.0) : float3(cos(snapped), 0.0, sin(snapped));
+        }
         T = cross(U, h);
         B = -U;
     }
@@ -762,7 +776,7 @@ float4 pixelMain(PixelIn input, bool isFrontFace : SV_IsFrontFace) : SV_Target {
     }
     if (worldMapping > 0.0) {
         float3 Tw, Bw;
-        worldMappingFrame(input.worldPos, normalize(input.worldNormal), worldMapping, worldMappingUp > 0.5, input.uv0, Tw, Bw);
+        worldMappingFrame(input.worldPos, normalize(input.worldNormal), worldMapping, worldMappingUp, input.uv0, Tw, Bw);
         input.worldTangent   = Tw;
         input.worldBitangent = Bw;
     }
@@ -1322,7 +1336,7 @@ float4 pixelSimple(PixelIn input, bool isFrontFace : SV_IsFrontFace) : SV_Target
     float2 texcoord0 = input.uv0;
     if (worldMapping > 0.0) {
         float3 Tw, Bw;
-        worldMappingFrame(input.worldPos, Ns, worldMapping, worldMappingUp > 0.5, texcoord0, Tw, Bw);
+        worldMappingFrame(input.worldPos, Ns, worldMapping, worldMappingUp, texcoord0, Tw, Bw);
     }
     float2 baseColorUV = uvTransformRow0.w > 0.5 ? applyUvTransform(texcoord0, uvTransformRow0, uvTransformRow1)
                                                  : selectUV(texcoord0, input.uv1, texCoord1Mask, kUV1BaseColor);
@@ -2346,7 +2360,7 @@ GBufferOut gbufferPixel(GBufferPixelIn input, bool isFrontFace : SV_IsFrontFace)
     }
     if (worldMapping > 0.0) {
         float3 Tw, Bw;
-        worldMappingFrame(input.worldPos, normalize(worldNormal), worldMapping, worldMappingUp > 0.5, texcoord0, Tw, Bw);
+        worldMappingFrame(input.worldPos, normalize(worldNormal), worldMapping, worldMappingUp, texcoord0, Tw, Bw);
         worldTangent = Tw;
         worldBitangent = Bw;
     }

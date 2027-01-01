@@ -86,7 +86,7 @@ struct MaterialUniforms {
     hasAnisotropicTexture: f32,
     dispersion: f32,
     worldMapping: f32,     // world-space box mapping: world units per repeat (0: off)
-    worldMappingUp: f32,   // 1: z up, 0: y up
+    worldMappingUp: f32,   // 1: z up, 0: y up; 2, -1: the same on curved ground
     macroVariation: f32,   // world mapping's macro variation strength (0: off)
     normalUvTransformRow0: vec4f,
     normalUvTransformRow1: vec4f,
@@ -636,16 +636,33 @@ fn macroTint(uv: vec2f, strength: f32) -> vec3f {
     return (1.0 + strength * 1.2 * b) * vec3f(1.0 + strength * 0.6 * w, 1.0, 1.0 - strength * 0.6 * w);
 }
 
-fn worldMappingFrame(P: vec3f, N: vec3f, size: f32, zUp: bool) -> array<vec3f, 3> {
+// On curved ground (Renderer::setMaterialWorldMappingCurved(), MaterialUniforms::worldMappingUp) a
+// direction of each point's own would tear the texture: far from the origin a
+// small turn moves it by many repeats. There it's the nearest of eight fixed
+// directions, and noise makes the borders between them ragged, so that they
+// don't show as lines. No more samples than without.
+fn worldMappingFrame(P: vec3f, N: vec3f, size: f32, up: f32) -> array<vec3f, 3> {
+    let zUp = up > 0.5;
+    let curved = up < -0.5 || up > 1.5;
+    var ragged = 0.0;
+    if (curved) {
+        let plan = select(P.xz, P.xy, zUp) + 0.7 * select(P.y, P.z, zUp);
+        ragged = 0.9 * (macroFbm(plan * (5.0 / size)) - 0.5);
+    }
     let U = select(vec3f(0.0, 1.0, 0.0), vec3f(0.0, 0.0, 1.0), zUp);
     let nu = dot(N, U);
     var T: vec3f;
     var B: vec3f;
-    if (abs(nu) > 0.7071) {
+    if (abs(nu) > select(0.7071, 0.7071 + 0.2 * ragged, curved)) {
         T = vec3f(1.0, 0.0, 0.0);
         B = select(vec3f(0.0, 0.0, 1.0), vec3f(0.0, -1.0, 0.0), zUp);
     } else {
-        let h = normalize(N - U * nu);
+        var h = normalize(N - U * nu);
+        if (curved) {
+            let turn = atan2(select(h.z, h.y, zUp), h.x);
+            let snapped = round(turn * (4.0 / 3.14159265) + ragged) * (3.14159265 / 4.0);
+            h = select(vec3f(cos(snapped), 0.0, sin(snapped)), vec3f(cos(snapped), sin(snapped), 0.0), zUp);
+        }
         T = cross(U, h);
         B = -U;
     }
@@ -694,7 +711,7 @@ fn fs_main(vIn: VertexOut, @builtin(front_facing) frontFacing: bool) -> @locatio
         worldBitangent = cross(N, T);
     }
     if (mat.worldMapping > 0.0) {
-        let frame = worldMappingFrame(v.worldPos, normalize(worldNormal), mat.worldMapping, mat.worldMappingUp > 0.5);
+        let frame = worldMappingFrame(v.worldPos, normalize(worldNormal), mat.worldMapping, mat.worldMappingUp);
         v.texcoord0 = frame[0].xy;
         worldTangent = frame[1];
         worldBitangent = frame[2];
