@@ -191,27 +191,36 @@ vec3 macroTint(vec2 uv, float strength) {
     return (1.0 + strength * 1.2 * b) * vec3(1.0 + strength * 0.6 * w, 1.0, 1.0 - strength * 0.6 * w);
 }
 
-// On curved ground (Renderer::setMaterialWorldMappingCurved(), MaterialUniforms::worldMappingUp) a
-// direction of each point's own would tear the texture: far from the origin a
-// small turn moves it by many repeats. There it's the nearest of eight fixed
-// directions, and noise makes the borders between them ragged, so that they
-// don't show as lines. No more samples than without.
+// On curved ground (Renderer::setMaterialWorldMappingCurved(), told by
+// MaterialUniforms::worldMappingUp) a direction of each point's own would tear
+// the texture: far from the origin a small turn moves it by many repeats.
+// There it's the nearest of eight fixed directions, and waves make the borders
+// between them ragged, so that they don't show as lines. No more samples than
+// without. No macroFbm(), no angle: they cost an Adreno 642L 7 ms a frame.
 void worldMappingFrame(vec3 P, vec3 N, float size, float up, out vec2 uv, out vec3 T, out vec3 B) {
     bool zUp = up > 0.5;
     bool curved = up < -0.5 || up > 1.5;
-    vec2 plan = zUp ? P.xy : P.xz;
-    float ragged = curved ? 0.9 * (macroFbm((plan + 0.7 * (zUp ? P.z : P.y)) * (5.0 / size)) - 0.5) : 0.0;
+    float ragged = 0.0;
+    if (curved) {
+        vec2 q = ((zUp ? P.xy : P.xz) + 0.7 * (zUp ? P.z : P.y)) * (5.0 / size);
+        ragged = 0.22 * (sin(1.7 * q.x + 2.0 * sin(1.3 * q.y)) + sin(2.9 * q.y + 2.0 * sin(2.3 * q.x)));
+    }
     vec3 U = zUp ? vec3(0.0, 0.0, 1.0) : vec3(0.0, 1.0, 0.0);
     float nu = dot(N, U);
     if (abs(nu) > (curved ? 0.7071 + 0.2 * ragged : 0.7071)) {
         T = vec3(1.0, 0.0, 0.0);
         B = zUp ? vec3(0.0, -1.0, 0.0) : vec3(0.0, 0.0, 1.0);
     } else {
-        vec3 h = normalize(N - U * nu);
+        vec3 h;
         if (curved) {
-            float turn = atan(zUp ? h.y : h.z, h.x);
-            float snapped = round(turn * (4.0 / 3.14159265) + ragged) * (3.14159265 / 4.0);
-            h = zUp ? vec3(cos(snapped), sin(snapped), 0.0) : vec3(cos(snapped), 0.0, sin(snapped));
+            vec2 d = zUp ? N.xy : N.xz;
+            d += 0.7854 * ragged * vec2(-d.y, d.x);
+            vec2 a = abs(d);
+            if (min(a.x, a.y) > 0.41421 * max(a.x, a.y)) d = sign(d) * 0.70710678;
+            else d = a.x > a.y ? vec2(sign(d.x), 0.0) : vec2(0.0, sign(d.y));
+            h = zUp ? vec3(d, 0.0) : vec3(d.x, 0.0, d.y);
+        } else {
+            h = normalize(N - U * nu);
         }
         T = cross(U, h);
         B = -U;
