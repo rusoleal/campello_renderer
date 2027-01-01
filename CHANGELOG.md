@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.58.0] - 2027-01-01
 
 ### Added
 - **World mapping for curved ground** (`setMaterialWorldMappingCurved(material, true)`): for cliffs and rock mapped with `setMaterialWorldMapping()`. A steep face is mapped along its own horizontal direction, which is exact on flat walls, but where the normal turns from pixel to pixel it tore the texture, the more the further from the origin. With the option each place takes the nearest of eight fixed directions, with ragged borders. The same number of texture samples. Off by default: nothing changes without it. Metal, Vulkan, Direct3D 12 and WebGPU; the path tracer keeps the plain mapping. Test `OffscreenRenderTest.WorldMappingOnCurvedGroundIsNotTorn`.
