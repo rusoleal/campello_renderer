@@ -3864,7 +3864,10 @@ TEST_F(OffscreenRenderTest, WorldMappingOnCurvedGroundIsNotTorn) {
     const auto flatPlain = draw(flat), bentPlain = draw(bent);
     EXPECT_GT(changes(flatPlain), 1.0);
     EXPECT_LT(changes(flatPlain), 6.0);
-    EXPECT_GT(changes(bentPlain), 12.0) << "torn without the option";
+    // Torn without the option: stripes a pixel wide, or plain grey where the
+    // backend makes mipmaps (the torn coordinates pick the smallest).
+    const double torn = changes(bentPlain);
+    EXPECT_TRUE(torn < 1.0 || torn > 12.0) << torn;
     renderer->setMaterialWorldMappingCurved(material, true);
     EXPECT_EQ(draw(flat), flatPlain) << "a flat wall stays the same";
     const double whole = changes(draw(bent));
