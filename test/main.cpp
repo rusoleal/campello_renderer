@@ -3769,6 +3769,115 @@ TEST_F(OffscreenRenderTest, WorldMappingTexturesMeshesWithoutUVs) {
     EXPECT_GT(mappedDark, 400) << "black cells";
 }
 
+// On curved ground far from the origin the plain mapping tears the texture;
+// setMaterialWorldMappingCurved() keeps its cells whole, and changes nothing
+// where it's off or on a flat wall along one of its eight directions.
+TEST_F(OffscreenRenderTest, WorldMappingOnCurvedGroundIsNotTorn) {
+    if (!device) GTEST_SKIP() << "No GPU device available";
+    namespace GPU = systems::leal::campello_gpu;
+    namespace VM = systems::leal::vector_math;
+    auto sceneAsset = GLTF::loadGLTF(kGltfTriangleWithData, kNoOpLoader);
+    ASSERT_NE(sceneAsset, nullptr);
+    renderer->setAsset(sceneAsset);
+    renderer->resize(64, 64);
+    renderer->createDefaultPipelines(GPU::PixelFormat::rgba8unorm);
+    renderer->setClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    renderer->setSkyboxEnabled(false);
+
+    // 2x2 TGA (uncompressed true colour, 32 bits, top-left origin): white,
+    // black / black, white.
+    std::vector<uint8_t> tga = {0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 2, 0, 32, 0x28};
+    const uint8_t white[4] = {255, 255, 255, 255}, black[4] = {0, 0, 0, 255};
+    for (const uint8_t* px : {white, black, black, white}) tga.insert(tga.end(), px, px + 4);
+    static const char* kBase64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string encoded;
+    for (size_t i = 0; i < tga.size(); i += 3) {
+        const uint32_t n = (uint32_t(tga[i]) << 16) | (i + 1 < tga.size() ? uint32_t(tga[i + 1]) << 8 : 0) |
+                           (i + 2 < tga.size() ? uint32_t(tga[i + 2]) : 0);
+        encoded += kBase64[(n >> 18) & 63];
+        encoded += kBase64[(n >> 12) & 63];
+        encoded += i + 1 < tga.size() ? kBase64[(n >> 6) & 63] : '=';
+        encoded += i + 2 < tga.size() ? kBase64[n & 63] : '=';
+    }
+    const std::string json =
+        std::string(R"({"asset": {"version": "2.0"}, "extensionsUsed": ["KHR_materials_unlit"],)"
+                    R"("images": [{"uri": "data:image/x-tga;base64,)") + encoded +
+        R"("}], "samplers": [{"magFilter": 9728, "minFilter": 9728}], "textures": [{"source": 0, "sampler": 0}],)"
+        R"("materials": [{"pbrMetallicRoughness": {"baseColorTexture": {"index": 0}},)"
+        R"("extensions": {"KHR_materials_unlit": {}}}]})";
+    auto checker = GLTF::loadGLTF(json.c_str(), kNoOpLoader);
+    ASSERT_NE(checker, nullptr);
+    GpuMaterial* material = renderer->uploadMaterial((*checker->materials)[0], *checker);
+    ASSERT_NE(material, nullptr);
+
+    // A wall around x = 1500, z = -900. `turn`: how far the normals turn from
+    // its left side to its right one, in radians (0: flat).
+    const auto wall = [&](float turn) {
+        std::vector<float> positions, normals;
+        std::vector<uint32_t> indices;
+        const int n = 16;
+        for (int i = 0; i <= n; ++i) {
+            const float x = -0.9f + 1.8f * float(i) / n, a = turn * (float(i) / n - 0.5f);
+            for (float y : {-0.9f, 0.9f}) {
+                positions.insert(positions.end(), {1500.0f + x, y, -900.0f});
+                normals.insert(normals.end(), {std::sin(a), 0.0f, -std::cos(a)});
+            }
+            if (i < n) for (uint32_t k : {0u, 2u, 3u, 0u, 3u, 1u}) indices.push_back(uint32_t(i) * 2 + k);
+        }
+        GpuMesh mesh;
+        mesh.vertexBuffers[Renderer::VERTEX_SLOT_POSITION] =
+            device->createBuffer(positions.size() * 4, GPU::BufferUsage::vertex, positions.data());
+        mesh.vertexBuffers[Renderer::VERTEX_SLOT_NORMAL] =
+            device->createBuffer(normals.size() * 4, GPU::BufferUsage::vertex, normals.data());
+        mesh.indexBuffer = device->createBuffer(indices.size() * 4, GPU::BufferUsage::index, indices.data());
+        mesh.indexCount = (uint32_t)indices.size();
+        mesh.indexFormat = GPU::IndexFormat::uint32;
+        mesh.vertexCount = (uint32_t)positions.size() / 3;
+        return mesh;
+    };
+    GpuMesh flat = wall(0.0f), bent = wall(0.5f);
+    const auto draw = [&](GpuMesh& mesh) {
+        RenderScene scene;
+        scene.camera.view = VM::Matrix4<double>::translate(VM::Vector3<double>(-1500.0, 0.0, 900.0));
+        scene.camera.projection = VM::Matrix4<double>::identity();
+        scene.camera.position = VM::Vector3<double>(1500.0, 0.0, -901.0);
+        DrawCall call;
+        call.mesh = &mesh;
+        call.material = material;
+        call.worldTransform = VM::Matrix4<double>::identity();
+        scene.opaque.push_back(call);
+        auto tex = makeOffscreenTexture(64, 64);
+        renderer->render(scene, tex->createView(GPU::PixelFormat::rgba8unorm, 1));
+        return readBackPixels(tex);
+    };
+    // How often white and black change along a row, on average.
+    const auto changes = [](const std::vector<uint8_t>& pixels) {
+        int n = 0;
+        for (int y = 8; y < 56; ++y) {
+            for (int x = 9; x < 56; ++x) {
+                n += (pixels[(size_t(y) * 64 + size_t(x)) * 4] > 128) != (pixels[(size_t(y) * 64 + size_t(x) - 1) * 4] > 128);
+            }
+        }
+        return n / 48.0;
+    };
+    renderer->setMaterialWorldMapping(material, 1.0f);  // cells of half a unit, some 14 pixels
+    const auto flatPlain = draw(flat), bentPlain = draw(bent);
+    EXPECT_GT(changes(flatPlain), 1.0);
+    EXPECT_LT(changes(flatPlain), 6.0);
+    // Torn without the option: stripes a pixel wide, or plain grey where the
+    // backend makes mipmaps (the torn coordinates pick the smallest).
+    const double torn = changes(bentPlain);
+    EXPECT_TRUE(torn < 1.0 || torn > 12.0) << torn;
+    renderer->setMaterialWorldMappingCurved(material, true);
+    EXPECT_EQ(draw(flat), flatPlain) << "a flat wall stays the same";
+    const double whole = changes(draw(bent));
+    EXPECT_GT(whole, 1.0);
+    EXPECT_LT(whole, 6.0) << "whole with it";
+    renderer->setMaterialWorldMappingCurved(material, false);
+    EXPECT_EQ(draw(bent), bentPlain) << "off again: exactly as before";
+    renderer->setMaterialWorldMapping(material, 0.0f);
+}
+
 // Thin glass (KHR_materials_transmission, blended) in front of an unlit
 // background at 128 (display value), rendered at SSAA 2x: through the glass
 // the background shows, slightly darker (Fresnel, tint), not washed out (the

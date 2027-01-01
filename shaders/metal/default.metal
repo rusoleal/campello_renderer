@@ -178,7 +178,7 @@ struct MaterialUniforms {
     float  hasAnisotropicTexture;
     float  dispersion;            // KHR_materials_dispersion (default 0.0)
     float  worldMapping;          // world-space box mapping: world units per repeat (0: off)
-    float  worldMappingUp;        // 1: z up, 0: y up
+    float  worldMappingUp;        // 1: z up, 0: y up; 2, -1: the same on curved ground
     float  macroVariation;        // world mapping's macro variation strength (0: off)
     float4 normalUvTransformRow0; // independent KHR_texture_transform for normalTexture
     float4 normalUvTransformRow1;
@@ -784,26 +784,6 @@ inline float sunShadow(constant CameraUniforms &camera, depth2d<float> shadowMap
     return campello::sunVisibility(camera, shadowMap, shadowMapNear, worldPos, N, L, fragPosition);
 }
 
-// World-space box mapping (Renderer::setMaterialWorldMapping()), for
-// geometry without texture coordinates (CAD, BIM): faces facing up or down
-// take the plan projection (u east, v south), the others a projection along
-// their own horizontal direction (u to the right seen from outside, v down),
-// one repeat per `size` world units, so textures run continuously across
-// elements. T and B are the directions u and v grow in (normal mapping).
-inline void worldMappingFrame(float3 P, float3 N, float size, bool zUp, thread float2 &uv, thread float3 &T, thread float3 &B) {
-    const float3 U = zUp ? float3(0.0, 0.0, 1.0) : float3(0.0, 1.0, 0.0);
-    const float nu = dot(N, U);
-    if (abs(nu) > 0.7071) {
-        T = float3(1.0, 0.0, 0.0);
-        B = zUp ? float3(0.0, -1.0, 0.0) : float3(0.0, 0.0, 1.0);
-    } else {
-        const float3 h = normalize(N - U * nu);
-        T = cross(U, h);
-        B = -U;
-    }
-    uv = float2(dot(P, T), dot(P, B)) / size;
-}
-
 // Macro variation (Renderer::setMaterialMacroVariation()): a world-mapped
 // texture breaks up its tiling over a few repeats. A second sample, rotated
 // and scaled, shows through in large patches, and brightness and warmth
@@ -838,6 +818,49 @@ inline float3 macroTint(float2 uv, float strength) {
     const float b = macroFbm(uv * 0.33) - 0.5;
     const float w = macroFbm(uv * 0.33 + 31.3) - 0.5;
     return (1.0 + strength * 1.2 * b) * float3(1.0 + strength * 0.6 * w, 1.0, 1.0 - strength * 0.6 * w);
+}
+
+// World-space box mapping (Renderer::setMaterialWorldMapping()), for
+// geometry without texture coordinates (CAD, BIM): faces facing up or down
+// take the plan projection (u east, v south), the others a projection along
+// their own horizontal direction (u to the right seen from outside, v down),
+// one repeat per `size` world units, so textures run continuously across
+// elements. T and B are the directions u and v grow in (normal mapping).
+// On curved ground (Renderer::setMaterialWorldMappingCurved(), told by
+// MaterialUniforms::worldMappingUp) a direction of each point's own would tear
+// the texture: far from the origin a small turn moves it by many repeats.
+// There it's the nearest of eight fixed directions, and waves make the borders
+// between them ragged, so that they don't show as lines. No more samples than
+// without. No macroFbm(), no angle: they cost an Adreno 642L 7 ms a frame.
+inline void worldMappingFrame(float3 P, float3 N, float size, float up, thread float2 &uv, thread float3 &T, thread float3 &B) {
+    const bool zUp = up > 0.5;
+    const bool curved = up < -0.5 || up > 1.5;
+    float ragged = 0.0;
+    if (curved) {
+        const float2 q = ((zUp ? P.xy : P.xz) + 0.7 * (zUp ? P.z : P.y)) * (5.0 / size);
+        ragged = 0.22 * (sin(1.7 * q.x + 2.0 * sin(1.3 * q.y)) + sin(2.9 * q.y + 2.0 * sin(2.3 * q.x)));
+    }
+    const float3 U = zUp ? float3(0.0, 0.0, 1.0) : float3(0.0, 1.0, 0.0);
+    const float nu = dot(N, U);
+    if (abs(nu) > (curved ? 0.7071 + 0.2 * ragged : 0.7071)) {
+        T = float3(1.0, 0.0, 0.0);
+        B = zUp ? float3(0.0, -1.0, 0.0) : float3(0.0, 0.0, 1.0);
+    } else {
+        float3 h;
+        if (curved) {
+            float2 d = zUp ? N.xy : N.xz;
+            d += 0.7854 * ragged * float2(-d.y, d.x);
+            const float2 a = abs(d);
+            if (min(a.x, a.y) > 0.41421 * max(a.x, a.y)) d = sign(d) * 0.70710678;
+            else d = a.x > a.y ? float2(sign(d.x), 0.0) : float2(0.0, sign(d.y));
+            h = zUp ? float3(d, 0.0) : float3(d.x, 0.0, d.y);
+        } else {
+            h = normalize(N - U * nu);
+        }
+        T = cross(U, h);
+        B = -U;
+    }
+    uv = float2(dot(P, T), dot(P, B)) / size;
 }
 
 // The base colour texture at a world-mapped uv, with macro variation.
@@ -989,7 +1012,7 @@ fragment float4 fragmentMain_textured(
     if (mat.worldMapping > 0.0) {
         float2 wuv;
         float3 T, B;
-        worldMappingFrame(inRaw.worldPos, normalize(in.worldNormal), mat.worldMapping, mat.worldMappingUp > 0.5, wuv, T, B);
+        worldMappingFrame(inRaw.worldPos, normalize(in.worldNormal), mat.worldMapping, mat.worldMappingUp, wuv, T, B);
         in.texcoord0      = wuv;
         in.normalUV       = wuv;
         in.worldTangent   = T;
@@ -1810,7 +1833,7 @@ fragment GBufferFragmentOut gbufferFragment(
     if (mat.worldMapping > 0.0) {
         float2 wuv;
         float3 T, B;
-        worldMappingFrame(inRaw.worldPos, normalize(worldNormal), mat.worldMapping, mat.worldMappingUp > 0.5, wuv, T, B);
+        worldMappingFrame(inRaw.worldPos, normalize(worldNormal), mat.worldMapping, mat.worldMappingUp, wuv, T, B);
         texcoord0 = wuv;
         normalUV = wuv;
         worldTangent = T;

@@ -10775,7 +10775,8 @@ void Renderer::writeMaterialUniform(uint64_t offset, const float* slotIn) {
     if (const auto it = materialWorldMappings.find((uint32_t)(offset / kMaterialUniformStride));
         it != materialWorldMappings.end()) {
         slot[81] = it->second;
-        slot[82] = environmentUpAxis == UpAxis::z ? 1.0f : 0.0f;
+        const bool curved = materialWorldMappingsCurved.count(it->first) != 0;
+        slot[82] = environmentUpAxis == UpAxis::z ? (curved ? 2.0f : 1.0f) : (curved ? -1.0f : 0.0f);
     }
     // Macro variation (float 83, the padding after them), likewise.
     if (const auto it = materialMacroVariations.find((uint32_t)(offset / kMaterialUniformStride));
@@ -11019,6 +11020,22 @@ void Renderer::setMaterialWorldMapping(GpuMaterial* material, float repeatSize) 
     std::memcpy(slot, materialUniformShadow.data() + offset, size);
     slot[81] = 0.0f;  // set again by writeMaterialUniform() when on
     slot[82] = 0.0f;
+    writeMaterialUniform(offset, slot);
+}
+
+void Renderer::setMaterialWorldMappingCurved(GpuMaterial* material, bool curved) {
+    if (!material) return;
+    if (curved) {
+        materialWorldMappingsCurved.insert(material->uniformSlot);
+    } else {
+        materialWorldMappingsCurved.erase(material->uniformSlot);
+    }
+    const uint64_t offset = (uint64_t)material->uniformSlot * kMaterialUniformStride;
+    constexpr uint64_t size = kMaterialSlotFloats * sizeof(float);
+    if (materialUniformShadow.size() < offset + size) return;
+    float slot[kMaterialSlotFloats];
+    std::memcpy(slot, materialUniformShadow.data() + offset, size);
+    slot[82] = 0.0f;  // set again by writeMaterialUniform() where mapped
     writeMaterialUniform(offset, slot);
 }
 
