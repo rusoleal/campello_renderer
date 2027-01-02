@@ -1,9 +1,12 @@
 # Changelog
 
-## [Unreleased]
+## [0.59.0] - 2027-01-02
 
 ### Added
 - **Simple lighting for single materials** (`setMaterialSimpleLighting(material, true)`), while `setSimpleLighting()` is off: for surfaces that fill most of a picture and hardly shine, such as leaves and distant ground, so that the others keep normal maps, highlights and soft shadow edges. Same conditions and backends as `setSimpleLighting()`. On a Galaxy Tab S7 FE (Adreno 642L), a hill with pines at 1920x1200 took 19 ms instead of 87.
+
+### Changed
+- **campello_gpu 1.2.1** (was 1.2.0). Vulkan: the dispatches of a compute pass wait for those before them, and work that Android's driver stopped is reported by its fence instead of counting as done.
 
 ## [0.58.0] - 2027-01-01
 
