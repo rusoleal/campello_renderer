@@ -1,5 +1,10 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+- **Simple lighting for single materials** (`setMaterialSimpleLighting(material, true)`), while `setSimpleLighting()` is off: for surfaces that fill most of a picture and hardly shine, such as leaves and distant ground, so that the others keep normal maps, highlights and soft shadow edges. Same conditions and backends as `setSimpleLighting()`. On a Galaxy Tab S7 FE (Adreno 642L), a hill with pines at 1920x1200 took 19 ms instead of 87.
+
 ## [0.58.0] - 2027-01-01
 
 ### Added

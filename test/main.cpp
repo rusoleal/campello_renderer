@@ -9987,6 +9987,15 @@ TEST_F(OffscreenRenderTest, SimpleLightingChangesOnlyRoughDielectricsAndLittle) 
 #endif
             renderer->setSimpleLighting(false);
             EXPECT_EQ(render(), full) << "off again";
+            // For single materials: the others stay as they are, and one that
+            // can't take simple lighting is drawn as always.
+            renderer->setMaterialSimpleLighting(nullptr, true);
+            for (const size_t i : {size_t(0), size_t(5)}) renderer->setMaterialSimpleLighting(scene.opaque[i].material, true);
+            auto one = full;
+            one[0] = simple[0];
+            EXPECT_EQ(render(), one) << "one material simple";
+            for (const size_t i : {size_t(0), size_t(5)}) renderer->setMaterialSimpleLighting(scene.opaque[i].material, false);
+            EXPECT_EQ(render(), full) << "and off again";
             for (int i = 0; i < 8; ++i) {
                 for (int c = 0; c < 3; ++c) {
                     EXPECT_NEAR(simple[size_t(i)][size_t(c)], full[size_t(i)][size_t(c)], i < 3 ? 14 : 0) << "material " << i << ", channel " << c;

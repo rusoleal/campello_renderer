@@ -10759,7 +10759,8 @@ uint32_t Renderer::drawMaterialFeatures(uint32_t uniformSlot) const {
     if (viewMode != ViewMode::normal) features |= 1u << 8;  // the debug views
     if (clippingActive()) features |= 1u << 10;
     // Simple lighting has no debug views, and doesn't read the ray traced light.
-    if (!simpleLighting || viewMode != ViewMode::normal || reflections || indirectDiffuse || directLighting) {
+    const bool simple = simpleLighting || materialSimpleLightings.count(uniformSlot) != 0;
+    if (!simple || viewMode != ViewMode::normal || reflections || indirectDiffuse || directLighting) {
         features &= ~kSimpleLightingFeature;
     }
     return features;
@@ -11037,6 +11038,15 @@ void Renderer::setMaterialWorldMappingCurved(GpuMaterial* material, bool curved)
     std::memcpy(slot, materialUniformShadow.data() + offset, size);
     slot[82] = 0.0f;  // set again by writeMaterialUniform() where mapped
     writeMaterialUniform(offset, slot);
+}
+
+void Renderer::setMaterialSimpleLighting(GpuMaterial* material, bool enabled) {
+    if (!material) return;
+    if (enabled) {
+        materialSimpleLightings.insert(material->uniformSlot);
+    } else {
+        materialSimpleLightings.erase(material->uniformSlot);
+    }
 }
 
 void Renderer::setMaterialMacroVariation(GpuMaterial* material, float strength) {

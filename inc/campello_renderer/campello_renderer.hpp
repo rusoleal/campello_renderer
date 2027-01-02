@@ -372,6 +372,8 @@ namespace systems::leal::campello_renderer {
         std::set<uint32_t> materialWorldMappingsCurved;
         // setMaterialMacroVariation(): strength by uniform slot (as above).
         std::map<uint32_t, float> materialMacroVariations;
+        // setMaterialSimpleLighting(): uniform slots that take simple lighting.
+        std::set<uint32_t> materialSimpleLightings;
         // Vulkan/WebGPU bind groups that hold materialUniformBuffer (binding
         // 24), by owner ("default", "scene:<m>", "slot:<n>"): rebuilt when the
         // buffer grows (rebindMaterialBuffer()).
@@ -1996,6 +1998,12 @@ namespace systems::leal::campello_renderer {
         /// on WebGPU. The first frame after a change may make pipelines.
         void setSimpleLighting(bool enabled) { simpleLighting = enabled; }
         bool getSimpleLighting() const { return simpleLighting; }
+        /// Simple lighting for `material` only, while setSimpleLighting() is
+        /// off: for the surfaces that fill most of a picture and hardly shine
+        /// (leaves, distant ground), so the others keep their full lighting.
+        /// The same conditions as setSimpleLighting(); materials that don't
+        /// meet them are drawn as always. Free to change at any time.
+        void setMaterialSimpleLighting(GpuMaterial* material, bool enabled);
         /// A finer shadow map for the part of the view nearest the camera
         /// (two cascades; on by default). Off: one map over the whole scene.
         void setShadowCascades(bool enabled) { shadowCascades = enabled; }
